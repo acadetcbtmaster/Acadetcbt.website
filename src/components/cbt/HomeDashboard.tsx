@@ -11,6 +11,7 @@ import {
   Lock,
   MailCheck,
   Megaphone,
+  PackageCheck,
   Play,
   Send,
   Settings,
@@ -29,7 +30,6 @@ import type {
   SafeUser,
 } from '../../types/cbt';
 import { AcadetCrest, HeroStudyGraphic, useBranding } from './AcadetLogo';
-import { formatCurrency } from './CourseRegistrationView';
 import { RewardChallengeDashboardCard } from './RewardChallengeDashboardCard';
 
 interface HomeDashboardProps {
@@ -48,6 +48,7 @@ interface HomeDashboardProps {
   onRequireRegistration: (course: CourseCatalogueItem) => void;
   onNavigateCourseRegistration: () => void;
   onNavigateMyCourses: () => void;
+  onNavigateMyRegistrations?: () => void;
   onNavigateVerifyPayment: () => void;
   onNavigatePaymentHistory: () => void;
   onNavigateViewResults: () => void;
@@ -75,6 +76,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   onRequireRegistration,
   onNavigateCourseRegistration,
   onNavigateMyCourses,
+  onNavigateMyRegistrations,
   onNavigateVerifyPayment,
   onNavigatePaymentHistory,
   onNavigateViewResults,
@@ -204,8 +206,18 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#9dc0f5] dark:border-slate-700 text-[#082252] dark:text-blue-200 hover:bg-blue-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 min-h-[40px] transition-colors tabular-nums"
             >
               <BookCheck className="w-4 h-4 text-[#0a58ed]" />
-              <span>My Courses ({registeredCount})</span>
+              <span>My CBT Courses ({registeredCount})</span>
             </button>
+            {onNavigateMyRegistrations && (
+              <button
+                type="button"
+                onClick={onNavigateMyRegistrations}
+                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#9dc0f5] dark:border-slate-700 text-[#082252] dark:text-blue-200 hover:bg-blue-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 min-h-[40px] transition-colors"
+              >
+                <PackageCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>My Registrations</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onNavigateVerifyPayment}
@@ -511,13 +523,11 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                 <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
                   <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
                   <div>
-                    <div className="font-extrabold">Course Registration Required</div>
+                    <div className="font-extrabold">Registration Required</div>
                     <div className="mt-0.5">
-                      Total payable:{' '}
-                      <span className="font-extrabold tabular-nums">
-                        {formatCurrency(selectedModalCourse.registrationFee, selectedModalCourse.currency)}
-                      </span>{' '}
-                      ({formatCurrency(selectedModalCourse.courseValue ?? selectedModalCourse.registrationFee, selectedModalCourse.currency)} course value · processing charges absorbed by Acadet CBT). Complete Paystack registration to unlock this exam.
+                      Register for an official registration package under{' '}
+                      <span className="font-extrabold">Course Registration</span> to unlock{' '}
+                      <span className="font-bold">{selectedModalCourse.code}</span>.
                     </div>
                   </div>
                 </div>

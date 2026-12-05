@@ -30,6 +30,7 @@ interface PaymentVerificationViewProps {
   onClearInitialReference?: () => void;
   onPaymentConfirmed: () => Promise<void>;
   onStartCourseExam: (courseId: string) => void;
+  onOpenMyCbtCourses?: () => void;
   onOpenPaymentHistory: () => void;
   onOpenCourseRegistration: () => void;
 }
@@ -39,6 +40,7 @@ export const PaymentVerificationView: React.FC<PaymentVerificationViewProps> = (
   onClearInitialReference,
   onPaymentConfirmed,
   onStartCourseExam,
+  onOpenMyCbtCourses,
   onOpenPaymentHistory,
   onOpenCourseRegistration,
 }) => {
@@ -245,9 +247,31 @@ export const PaymentVerificationView: React.FC<PaymentVerificationViewProps> = (
                 </div>
               )}
 
-              {(outcome.payment || outcome.course) && (
+              {(outcome.payment || outcome.course || outcome.package) && (
                 <div className="rounded-xl bg-[#eff5ff]/70 dark:bg-slate-800/70 border border-[#dce6f5] dark:border-slate-700 p-3.5 space-y-2 text-xs">
-                  {outcome.course && (
+                  {outcome.package && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">Registration Package</span>
+                        <span className="font-extrabold text-[#0b337a] dark:text-blue-300 text-right">
+                          {outcome.package.name}
+                        </span>
+                      </div>
+                      {(outcome.unlockedCourses || outcome.package.courses || []).length > 0 && (
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {(outcome.unlockedCourses || outcome.package.courses).map((c) => (
+                            <span
+                              key={c.id}
+                              className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-[11px] font-extrabold"
+                            >
+                              {c.code}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {!outcome.package && outcome.course && (
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500 dark:text-slate-400">Course</span>
                       <span className="font-extrabold text-[#0b337a] dark:text-blue-300 text-right">
@@ -290,21 +314,46 @@ export const PaymentVerificationView: React.FC<PaymentVerificationViewProps> = (
                     </button>
                   )}
 
-                  {outcome.course && (
+                  {outcome.package && onOpenMyCbtCourses && (
                     <button
                       type="button"
-                      onClick={() => onStartCourseExam(outcome.course!.id)}
+                      onClick={onOpenMyCbtCourses}
                       className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 min-h-[40px]"
                     >
                       <Play className="w-4 h-4" />
-                      <span>Start Course CBT</span>
+                      <span>Open My CBT Courses</span>
                     </button>
                   )}
 
-                  {(outcome.receipt?.whatsappGroupLink || outcome.course?.whatsappGroupLink) && (
+                  {outcome.unlockedCourses?.[0] ? (
+                    <button
+                      type="button"
+                      onClick={() => onStartCourseExam(outcome.unlockedCourses![0].id)}
+                      className="px-4 py-2 rounded-xl border border-[#c6daf7] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-blue-50 text-[#0b337a] dark:text-blue-200 text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 min-h-[40px]"
+                    >
+                      <Play className="w-4 h-4" />
+                      <span>Start {outcome.unlockedCourses[0].code} CBT</span>
+                    </button>
+                  ) : (
+                    outcome.course && (
+                      <button
+                        type="button"
+                        onClick={() => onStartCourseExam(outcome.course!.id)}
+                        className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 min-h-[40px]"
+                      >
+                        <Play className="w-4 h-4" />
+                        <span>Start Course CBT</span>
+                      </button>
+                    )
+                  )}
+
+                  {(outcome.receipt?.whatsappGroupLink ||
+                    outcome.package?.tutorialGroupLink ||
+                    outcome.course?.whatsappGroupLink) && (
                     <a
                       href={
                         outcome.receipt?.whatsappGroupLink ||
+                        outcome.package?.tutorialGroupLink ||
                         outcome.course?.whatsappGroupLink ||
                         '#'
                       }
@@ -348,7 +397,9 @@ export const PaymentVerificationView: React.FC<PaymentVerificationViewProps> = (
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="font-extrabold text-[#0b337a] dark:text-blue-300">
-                          {item.courseCode} — {item.courseTitle}
+                          {item.paymentScope === 'package'
+                            ? `Registration Package — ${item.packageName || item.courseTitle}`
+                            : `${item.courseCode} — ${item.courseTitle}`}
                         </span>
                         <span
                           className={`text-[11px] font-extrabold uppercase ${

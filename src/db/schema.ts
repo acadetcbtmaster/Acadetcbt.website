@@ -438,15 +438,62 @@ export const studyMaterialDownloadLogs = pgTable(
   ]
 );
 
+export const registrationPackages = pgTable(
+  'registration_packages',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    price: numeric('price', { precision: 12, scale: 2 }).notNull(),
+    currency: text('currency').notNull().default('NGN'),
+    tutorialGroupLink: text('tutorial_group_link'),
+    status: text('status').notNull().default('active'),
+    createdByAdminId: uuid('created_by_admin_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedByAdminId: uuid('updated_by_admin_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('registration_packages_status_created_idx').on(table.status, table.createdAt),
+    check('registration_packages_status_check', sql`${table.status} IN ('active', 'inactive')`),
+    check('registration_packages_price_check', sql`${table.price} >= 0`),
+  ]
+);
+
+export const registrationPackageCourses = pgTable(
+  'registration_package_courses',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    packageId: uuid('package_id')
+      .notNull()
+      .references(() => registrationPackages.id, { onDelete: 'cascade' }),
+    courseId: uuid('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'restrict' }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('registration_package_courses_unique_idx').on(table.packageId, table.courseId),
+    index('registration_package_courses_course_idx').on(table.courseId, table.packageId),
+  ]
+);
+
 export const payments = pgTable(
   'payments',
   {
     id: uuid('id').defaultRandom().primaryKey(),
     studentId: uuid('student_id').references(() => users.id, { onDelete: 'set null' }),
     deletedStudentRef: text('deleted_student_ref'),
-    courseId: uuid('course_id')
-      .notNull()
-      .references(() => courses.id, { onDelete: 'restrict' }),
+    courseId: uuid('course_id').references(() => courses.id, { onDelete: 'restrict' }),
+    packageId: uuid('package_id').references(() => registrationPackages.id, {
+      onDelete: 'restrict',
+    }),
+    paymentScope: text('payment_scope').notNull().default('course'),
     paymentReference: text('payment_reference').notNull(),
     gateway: text('gateway').notNull().default('paystack'),
     whatsappNumber: text('whatsapp_number'),
@@ -480,11 +527,13 @@ export const payments = pgTable(
     uniqueIndex('payments_reference_unique_idx').on(table.paymentReference),
     index('payments_student_created_idx').on(table.studentId, table.createdAt),
     index('payments_course_status_idx').on(table.courseId, table.paymentStatus),
+    index('payments_package_status_idx').on(table.packageId, table.paymentStatus),
     index('payments_status_created_idx').on(table.paymentStatus, table.createdAt),
     index('payments_reconciliation_idx').on(table.reconciliationStatus, table.createdAt),
     index('payments_gateway_tx_idx')
       .on(table.gatewayTransactionId)
       .where(sql`${table.gatewayTransactionId} IS NOT NULL`),
+    check('payments_scope_check', sql`${table.paymentScope} IN ('course', 'package')`),
     check(
       'payments_status_check',
       sql`${table.paymentStatus} IN ('pending', 'successful', 'failed', 'refunded')`
@@ -763,6 +812,9 @@ export const paymentVerificationLogs = pgTable(
     studentId: uuid('student_id').references(() => users.id, { onDelete: 'set null' }),
     paymentId: uuid('payment_id').references(() => payments.id, { onDelete: 'set null' }),
     courseId: uuid('course_id').references(() => courses.id, { onDelete: 'set null' }),
+    packageId: uuid('package_id').references(() => registrationPackages.id, {
+      onDelete: 'set null',
+    }),
     paymentReference: text('payment_reference').notNull(),
     verificationSource: text('verification_source').notNull().default('student_manual'),
     verificationResult: text('verification_result').notNull(),
@@ -792,6 +844,7 @@ export const paymentVerificationLogs = pgTable(
       table.createdAt
     ),
     index('payment_verification_logs_course_idx').on(table.courseId, table.createdAt),
+    index('payment_verification_logs_package_idx').on(table.packageId, table.createdAt),
     check(
       'payment_verification_logs_source_check',
       sql`${table.verificationSource} IN ('student_manual', 'callback', 'webhook', 'admin_reverify', 'admin_review')`
@@ -1355,3 +1408,132 @@ export const rewardChallengeNotifications = pgTable(
     ),
   ]
 );
+
+export const studentPackageRegistrations = pgTable(
+  'student_package_registrations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    studentId: uuid('student_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    packageId: uuid('package_id')
+      .notNull()
+      .references(() => registrationPackages.id, { onDelete: 'restrict' }),
+    paymentId: uuid('payment_id').references(() => payments.id, { onDelete: 'set null' }),
+    registrationSource: text('registration_source').notNull(),
+    status: text('status').notNull().default('active'),
+    whatsappNumber: text('whatsapp_number'),
+    migratedByAdminId: uuid('migrated_by_admin_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    migrationBatchId: uuid('migration_batch_id'),
+    notes: text('notes'),
+    registeredAt: timestamp('registered_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('student_package_regs_active_unique_idx')
+      .on(table.studentId, table.packageId)
+      .where(sql`${table.status} = 'active'`),
+    uniqueIndex('student_package_regs_payment_unique_idx')
+      .on(table.paymentId)
+      .where(sql`${table.paymentId} IS NOT NULL`),
+    index('student_package_regs_student_idx').on(table.studentId, table.registeredAt),
+    index('student_package_regs_package_status_idx').on(
+      table.packageId,
+      table.status,
+      table.registeredAt
+    ),
+    check(
+      'student_package_regs_source_check',
+      sql`${table.registrationSource} IN ('package_payment', 'historical_migration', 'manual_admin_grant')`
+    ),
+    check('student_package_regs_status_check', sql`${table.status} IN ('active', 'revoked')`),
+  ]
+);
+
+export const studentCbtAccessGrants = pgTable(
+  'student_cbt_access_grants',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    studentId: uuid('student_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    courseId: uuid('course_id')
+      .notNull()
+      .references(() => courses.id, { onDelete: 'restrict' }),
+    accessSource: text('access_source').notNull(),
+    packageId: uuid('package_id').references(() => registrationPackages.id, {
+      onDelete: 'set null',
+    }),
+    packageRegistrationId: uuid('package_registration_id').references(
+      () => studentPackageRegistrations.id,
+      { onDelete: 'set null' }
+    ),
+    paymentId: uuid('payment_id').references(() => payments.id, { onDelete: 'set null' }),
+    legacyRegistrationId: uuid('legacy_registration_id').references(() => courseRegistrations.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('active'),
+    grantedByAdminId: uuid('granted_by_admin_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    grantNote: text('grant_note'),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('student_cbt_access_active_unique_idx')
+      .on(table.studentId, table.courseId)
+      .where(sql`${table.status} = 'active'`),
+    index('student_cbt_access_student_status_idx').on(
+      table.studentId,
+      table.status,
+      table.grantedAt
+    ),
+    index('student_cbt_access_course_status_idx').on(
+      table.courseId,
+      table.status,
+      table.grantedAt
+    ),
+    index('student_cbt_access_source_status_idx').on(
+      table.accessSource,
+      table.status,
+      table.grantedAt
+    ),
+    check(
+      'student_cbt_access_source_check',
+      sql`${table.accessSource} IN ('package_payment', 'historical_migration', 'manual_admin_grant', 'legacy_paystack', 'legacy_admin_manual')`
+    ),
+    check('student_cbt_access_status_check', sql`${table.status} IN ('active', 'revoked')`),
+  ]
+);
+
+export const studentMigrationLogs = pgTable(
+  'student_migration_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    batchId: uuid('batch_id').notNull(),
+    packageId: uuid('package_id')
+      .notNull()
+      .references(() => registrationPackages.id, { onDelete: 'restrict' }),
+    adminUserId: uuid('admin_user_id').references(() => users.id, { onDelete: 'set null' }),
+    matchMode: text('match_mode').notNull(),
+    selectedCourseIds: jsonb('selected_course_ids').$type<string[]>().notNull().default([]),
+    matchedStudentsCount: integer('matched_students_count').notNull().default(0),
+    migratedStudentsCount: integer('migrated_students_count').notNull().default(0),
+    skippedStudentsCount: integer('skipped_students_count').notNull().default(0),
+    grantedCbtCount: integer('granted_cbt_count').notNull().default(0),
+    details: jsonb('details').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('student_migration_logs_created_idx').on(table.createdAt),
+    index('student_migration_logs_package_idx').on(table.packageId, table.createdAt),
+    check('student_migration_logs_mode_check', sql`${table.matchMode} IN ('any', 'all')`),
+  ]
+);
+

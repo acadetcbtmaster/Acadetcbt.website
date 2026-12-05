@@ -39,6 +39,7 @@ export const PaymentVerificationBanner: React.FC<PaymentVerificationBannerProps>
   if (!verifying && !outcome && !error) return null;
 
   const isMaterialPayment = outcome?.paymentType === 'study_material' || Boolean(outcome?.material);
+  const isPackagePayment = outcome?.paymentType === 'package' || Boolean(outcome?.package);
   const vResult = outcome?.verificationResult;
   const isSuccess = outcome?.paymentStatus === 'successful' && outcome.unlocked;
   const isAwaitingAdmin =
@@ -51,6 +52,9 @@ export const PaymentVerificationBanner: React.FC<PaymentVerificationBannerProps>
   const displayedRef = outcome?.payment?.paymentReference || reference;
   const activeReceipt: PaymentReceiptData | null =
     showReceiptModal && outcome?.receipt ? outcome.receipt : null;
+  const packageCourses = outcome?.unlockedCourses?.length
+    ? outcome.unlockedCourses
+    : outcome?.package?.courses || [];
 
   return (
     <>
@@ -58,7 +62,11 @@ export const PaymentVerificationBanner: React.FC<PaymentVerificationBannerProps>
         <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
           <div className="bg-[#0b337a] text-white px-4 py-3.5 flex items-center justify-between">
             <h2 className="text-base font-extrabold">
-              {isMaterialPayment ? 'Study Material Payment Verification' : 'Course Payment Verification'}
+              {isMaterialPayment
+                ? 'Study Material Payment Verification'
+                : isPackagePayment
+                  ? 'Package Payment Verification'
+                  : 'Course Payment Verification'}
             </h2>
             {!verifying && (
               <button
@@ -136,7 +144,9 @@ export const PaymentVerificationBanner: React.FC<PaymentVerificationBannerProps>
                           ? 'Study Material Unlocked ✓'
                           : vResult === 'already_registered'
                             ? 'Already Registered ✓'
-                            : 'Registration Confirmed ✓'}
+                            : isPackagePayment
+                              ? 'Package Activated ✓'
+                              : 'Registration Confirmed ✓'}
                       </div>
                       <p className="mt-1 text-xs break-words">{outcome.message}</p>
                     </div>
@@ -188,7 +198,29 @@ export const PaymentVerificationBanner: React.FC<PaymentVerificationBannerProps>
                       )}
                     </>
                   )}
-                  {!outcome.material && outcome.course && (
+                  {!outcome.material && outcome.package && (
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">Registration Package</span>
+                        <span className="font-bold text-slate-900 dark:text-white text-right">
+                          {outcome.package.name}
+                        </span>
+                      </div>
+                      {packageCourses.length > 0 && (
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {packageCourses.map((c) => (
+                            <span
+                              key={c.id}
+                              className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-[11px] font-extrabold"
+                            >
+                              {c.code}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {!outcome.material && !outcome.package && outcome.course && (
                     <div className="flex justify-between gap-2">
                       <span className="text-slate-500 dark:text-slate-400">Course</span>
                       <span className="font-bold text-slate-900 dark:text-white text-right">
@@ -259,7 +291,11 @@ export const PaymentVerificationBanner: React.FC<PaymentVerificationBannerProps>
                       }
                       className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold min-h-[40px]"
                     >
-                      {isMaterialPayment ? 'Go to Study Materials' : 'Go to My Courses'}
+                      {isMaterialPayment
+                        ? 'Go to Study Materials'
+                        : isPackagePayment
+                          ? 'Go to My Registrations'
+                          : 'Go to My Courses'}
                     </button>
                   ) : (
                     <button

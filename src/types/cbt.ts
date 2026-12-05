@@ -104,6 +104,8 @@ export interface CourseCatalogueItem {
   questionCount: number;
   isRegistered: boolean;
   activationSource?: ActivationSource | null;
+  accessSource?: string | null;
+  packageName?: string | null;
   registrationState: CourseRegistrationState;
   registeredAt: string | null;
   latestPaymentStatus: PaymentStatus | null;
@@ -125,6 +127,8 @@ export interface RegisteredCourseItem {
   whatsappGroupLink?: string | null;
   registrationStatus: string;
   activationSource?: ActivationSource;
+  accessSource?: string;
+  packageName?: string | null;
   activatedAt?: string | null;
   registeredAt: string;
   whatsappNumber?: string | null;
@@ -401,11 +405,17 @@ export interface PaymentInitializeResponse {
   amount: number;
   feeAbsorbedBy?: string;
   currency: string;
-  course: {
+  course?: {
     id: string;
     code: string;
     title: string;
     level: string;
+  };
+  package?: {
+    id: string;
+    name: string;
+    courseCount: number;
+    courses: Array<{ courseId: string; code: string; title: string }>;
   };
 }
 
@@ -417,6 +427,9 @@ export interface PaymentReceiptData {
   courseId: string;
   courseTitle: string;
   courseCode: string;
+  packageId?: string | null;
+  packageName?: string | null;
+  paymentScope?: 'course' | 'package';
   courseValue: number;
   amountPaid: number;
   currency: string;
@@ -431,7 +444,7 @@ export interface PaymentReceiptData {
 }
 
 export interface PaymentVerifyOutcome {
-  paymentType?: 'course' | 'study_material';
+  paymentType?: 'course' | 'package' | 'study_material';
   verificationResult?: PaymentVerificationResult;
   paymentStatus: PaymentStatus | 'not_found';
   alreadyProcessed: boolean;
@@ -440,7 +453,9 @@ export interface PaymentVerifyOutcome {
   payment: {
     id: string;
     studentId: string;
-    courseId?: string;
+    courseId?: string | null;
+    packageId?: string | null;
+    paymentScope?: 'course' | 'package';
     materialId?: string;
     paymentReference: string;
     gateway: string;
@@ -464,7 +479,8 @@ export interface PaymentVerifyOutcome {
   registration?: {
     id: string;
     studentId: string;
-    courseId: string;
+    courseId?: string | null;
+    packageId?: string | null;
     paymentId: string;
     whatsappNumber?: string | null;
     registrationStatus: string;
@@ -479,6 +495,15 @@ export interface PaymentVerifyOutcome {
     currency: string;
     whatsappGroupLink?: string | null;
   } | null;
+  package?: {
+    id: string;
+    name: string;
+    price: string;
+    currency: string;
+    tutorialGroupLink?: string | null;
+    courses: Array<{ id: string; code: string; title: string }>;
+  } | null;
+  unlockedCourses?: Array<{ id: string; code: string; title: string }>;
   material?: {
     id: string;
     title: string;
@@ -495,10 +520,13 @@ export interface PaymentVerifyOutcome {
 
 export interface StudentPaymentRecord {
   id: string;
+  paymentScope?: 'course' | 'package';
   courseId: string;
+  packageId?: string | null;
+  packageName?: string | null;
   courseCode: string;
   courseTitle: string;
-  courseLevel?: string;
+  courseLevel?: string | null;
   paymentReference: string;
   gateway: string;
   whatsappNumber?: string | null;
@@ -672,11 +700,14 @@ export interface AdminRegistrationItem {
 
 export interface AdminPaymentRecord {
   id: string;
+  paymentScope?: 'course' | 'package';
   studentId: string;
   studentName: string;
   studentEmail: string;
   whatsappNumber?: string | null;
   courseId: string;
+  packageId?: string | null;
+  packageName?: string | null;
   courseCode: string;
   courseTitle: string;
   paymentReference: string;
@@ -876,6 +907,7 @@ export interface AdminPaymentVerificationLog {
   studentEmail: string | null;
   paymentId: string | null;
   courseId: string | null;
+  packageId?: string | null;
   courseCode: string | null;
   courseTitle: string | null;
   paymentReference: string;
@@ -1329,4 +1361,215 @@ export interface RewardChallengeAdminWinnerPayment {
   createdAt: string;
   updatedAt: string;
 }
+
+export type PackageStatus = 'active' | 'inactive';
+export type PackageRegistrationSource =
+  | 'package_payment'
+  | 'historical_migration'
+  | 'manual_admin_grant';
+export type MigrationMatchMode = 'any' | 'all';
+
+export interface PackageCourseSummary {
+  id: string;
+  code: string;
+  title: string;
+  level: string;
+  questionCount: number;
+  cbtReady: boolean;
+  sortOrder: number;
+}
+
+export interface DuplicateOverlapCourse {
+  courseId: string;
+  code: string;
+  title: string;
+  accessSource: string;
+}
+
+export interface StudentRegistrationPackageItem {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  currency: string;
+  courses: PackageCourseSummary[];
+  courseCount: number;
+  isRegistered: boolean;
+  registrationId: string | null;
+  registrationSource: PackageRegistrationSource | null;
+  registeredAt: string | null;
+  tutorialGroupLink: string | null;
+  overlappingCourses: DuplicateOverlapCourse[];
+  canPurchase: boolean;
+}
+
+export interface RegistrationPackageAdminItem {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  currency: string;
+  tutorialGroupLink: string | null;
+  status: PackageStatus;
+  courses: PackageCourseSummary[];
+  courseCount: number;
+  registeredStudentsCount: number;
+  migratedStudentsCount: number;
+  paidStudentsCount: number;
+  totalRevenueNaira: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentPackageRegistrationItem {
+  id: string;
+  packageId: string;
+  packageName: string;
+  packageDescription: string;
+  packagePrice: number;
+  currency: string;
+  registrationSource: PackageRegistrationSource;
+  paymentStatusLabel: string;
+  paymentId: string | null;
+  paymentReference: string | null;
+  amountPaid: number | null;
+  paidAt: string | null;
+  registeredAt: string;
+  cbtAccessStatus: 'unlocked' | 'partial';
+  tutorialGroupLink: string | null;
+  courses: Array<{
+    courseId: string;
+    code: string;
+    title: string;
+    level: string;
+    accessUnlocked: boolean;
+  }>;
+}
+
+export interface StudentLegacyRegistrationItem {
+  id: string;
+  courseId: string;
+  courseCode: string;
+  courseTitle: string;
+  courseLevel: string;
+  activationSource: string;
+  paymentId: string | null;
+  paymentReference: string | null;
+  amountPaid: number | null;
+  currency: string;
+  tutorialGroupLink: string | null;
+  registeredAt: string;
+}
+
+export interface StudentRegistrationsResponse {
+  packageRegistrations: StudentPackageRegistrationItem[];
+  legacyRegistrations: StudentLegacyRegistrationItem[];
+  unlockedCourseCount: number;
+}
+
+export interface MigrationMatchedCourseProof {
+  courseId: string;
+  code: string;
+  title: string;
+  paymentReference: string | null;
+  amountPaid: number | null;
+  paidAt: string | null;
+}
+
+export interface MigrationCandidateStudent {
+  studentId: string;
+  fullName: string;
+  email: string;
+  registrationCode: string | null;
+  whatsappNumber: string | null;
+  matchedCourses: MigrationMatchedCourseProof[];
+  matchedCourseCount: number;
+  alreadyMigratedPackage: boolean;
+  existingPackageSource: string | null;
+  newCoursesToUnlock: Array<{ id: string; code: string; title: string }>;
+  alreadyUnlockedCourses: Array<{ id: string; code: string; title: string }>;
+}
+
+export interface MigrationPreviewResponse {
+  package: {
+    id: string;
+    name: string;
+    status: PackageStatus;
+    courses: Array<{ id: string; code: string; title: string }>;
+  };
+  matchMode: MigrationMatchMode;
+  selectedCourseIds: string[];
+  candidates: MigrationCandidateStudent[];
+  summary: {
+    totalMatched: number;
+    eligibleToGrant: number;
+    alreadyMigrated: number;
+    totalNewCbtsToUnlock: number;
+  };
+}
+
+export interface MigrationGrantResponse {
+  batchId: string;
+  packageId: string;
+  packageName: string;
+  matchMode: MigrationMatchMode;
+  matchedStudentsCount: number;
+  migratedStudentsCount: number;
+  skippedStudentsCount: number;
+  grantedCbtCount: number;
+  message: string;
+}
+
+export interface StudentMigrationLogItem {
+  id: string;
+  batchId: string;
+  packageId: string;
+  packageName: string;
+  adminUserId: string | null;
+  adminName: string | null;
+  matchMode: MigrationMatchMode;
+  selectedCourseIds: string[];
+  matchedStudentsCount: number;
+  migratedStudentsCount: number;
+  skippedStudentsCount: number;
+  grantedCbtCount: number;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AdminRegistrationReportRecord {
+  studentId: string;
+  fullName: string;
+  email: string;
+  registrationCode: string | null;
+  whatsappNumber: string | null;
+  packages: Array<{
+    packageId: string;
+    packageName: string;
+    source: string;
+    registeredAt: string;
+  }>;
+  unlockedCoursesCount: number;
+  unlockedCourseCodes: string[];
+  successfulPaymentsCount: number;
+  pendingPaymentsCount: number;
+  historicalVerifiedCount: number;
+  migrationStatus: string;
+  latestActivityAt: string;
+}
+
+export interface AdminRegistrationReportsResponse {
+  metrics: {
+    totalPackages: number;
+    activePackages: number;
+    totalRegisteredStudents: number;
+    successfulPayments: number;
+    pendingPayments: number;
+    migratedAccounts: number;
+    totalCbtAccessGrants: number;
+    studentsAwaitingMigration: number;
+  };
+  records: AdminRegistrationReportRecord[];
+}
+
 

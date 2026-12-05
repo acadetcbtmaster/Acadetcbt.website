@@ -9,6 +9,8 @@ import {
   History,
   Home,
   LogOut,
+  MessageCircle,
+  PackageCheck,
   Receipt,
   Settings,
   Shield,
@@ -24,6 +26,8 @@ export type WorkspaceTab =
   | 'reward-challenge'
   | 'catalogue'
   | 'my-courses'
+  | 'my-registrations'
+  | 'tutorial-groups'
   | 'payment-verification'
   | 'payment-history'
   | 'notifications'
@@ -68,6 +72,9 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     { id: 'home', label: 'Home', icon: Home },
     { id: 'reward-challenge', label: 'Reward Challenge', icon: Trophy },
     { id: 'catalogue', label: 'Course Registration', icon: CreditCard },
+    { id: 'practice', label: 'My CBT Courses', icon: FileText },
+    { id: 'my-registrations', label: 'My Registrations', icon: PackageCheck },
+    { id: 'tutorial-groups', label: 'Tutorial Group Access', icon: MessageCircle },
     { id: 'my-courses', label: 'My Registered Courses', icon: BookCheck },
     { id: 'payment-verification', label: 'Payment Verification', icon: ShieldCheck },
     { id: 'payment-history', label: 'My Payment History', icon: History },
@@ -77,7 +84,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
       icon: Bell,
       badge: unreadNotifications > 0 ? unreadNotifications : undefined,
     },
-    { id: 'practice', label: 'Course Examinations', icon: FileText },
     { id: 'results', label: 'Course Results', icon: BarChart3 },
     { id: 'materials', label: 'Study Materials', icon: BookOpen },
     { id: 'material-purchases', label: 'Study Material Purchases', icon: Receipt },

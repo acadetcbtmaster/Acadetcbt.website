@@ -69,7 +69,8 @@ export const PaymentHistoryView: React.FC<PaymentHistoryViewProps> = ({
       return (
         p.paymentReference.toLowerCase().includes(q) ||
         p.courseCode.toLowerCase().includes(q) ||
-        p.courseTitle.toLowerCase().includes(q)
+        p.courseTitle.toLowerCase().includes(q) ||
+        (p.packageName || '').toLowerCase().includes(q)
       );
     });
   }, [payments, statusFilter, search]);
@@ -175,7 +176,7 @@ export const PaymentHistoryView: React.FC<PaymentHistoryViewProps> = ({
               </div>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 {payments.length === 0
-                  ? 'You have not initiated any course registration payment yet.'
+                  ? 'You have not initiated any package or course registration payment yet.'
                   : 'No payment records match your current search or status filter.'}
               </p>
               {payments.length === 0 && (
@@ -205,11 +206,16 @@ export const PaymentHistoryView: React.FC<PaymentHistoryViewProps> = ({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs font-extrabold text-[#0b337a] dark:text-blue-300">
-                            {item.courseCode}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold text-[#0b337a] dark:text-blue-300">
+                            <span>{item.courseCode}</span>
+                            {item.paymentScope === 'package' && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-[#0a58ed] dark:text-blue-300 text-[10px] font-extrabold uppercase">
+                                Package
+                              </span>
+                            )}
                           </div>
                           <div className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
-                            {item.courseTitle}
+                            {item.packageName || item.courseTitle}
                           </div>
                         </div>
                         <div className="text-right shrink-0">
@@ -334,11 +340,16 @@ export const PaymentHistoryView: React.FC<PaymentHistoryViewProps> = ({
                           className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                         >
                           <td className="px-3.5 py-2.5">
-                            <div className="font-extrabold text-[#0b337a] dark:text-blue-300">
-                              {item.courseCode}
+                            <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-[#0b337a] dark:text-blue-300">
+                              <span>{item.courseCode}</span>
+                              {item.paymentScope === 'package' && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-[#0a58ed] dark:text-blue-300 text-[10px] font-extrabold uppercase">
+                                  Package
+                                </span>
+                              )}
                             </div>
                             <div className="text-slate-700 dark:text-slate-300 font-semibold max-w-[200px] truncate">
-                              {item.courseTitle}
+                              {item.packageName || item.courseTitle}
                             </div>
                           </td>
                           <td className="px-3.5 py-2.5">

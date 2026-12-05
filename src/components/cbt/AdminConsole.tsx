@@ -25,6 +25,7 @@ import {
   Mail,
   Megaphone,
   MessageCircle,
+  PackageCheck,
   Palette,
   Plus,
   Receipt,
@@ -87,6 +88,7 @@ import {
   DEFAULT_CLIENT_FOUNDER,
   useBranding,
 } from './AcadetLogo';
+import { AdminCourseRegistrationPanel } from './AdminCourseRegistrationPanel';
 import { AdminEmailStatusPanel } from './AdminEmailStatusPanel';
 import { AdminRewardChallengePanel } from './AdminRewardChallengePanel';
 import { AiQuestionGeneratorPanel } from './AiQuestionGeneratorPanel';
@@ -108,6 +110,7 @@ type AdminSection =
   | 'overview'
   | 'reward_challenge'
   | 'courses'
+  | 'package_management'
   | 'registrations'
   | 'gst111'
   | 'payments'
@@ -1884,6 +1887,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     { id: 'overview', label: 'Overview', icon: Shield },
     { id: 'reward_challenge', label: 'Acadet Reward CBT Challenge Management', icon: Trophy },
     { id: 'courses', label: 'Courses', icon: BookOpen },
+    { id: 'package_management', label: 'Course Packages & Migration', icon: PackageCheck },
     { id: 'registrations', label: 'Registrations', icon: ClipboardList },
     { id: 'gst111', label: 'Manual Activation', icon: KeyRound },
     { id: 'payments', label: 'Payments', icon: CreditCard },
@@ -6553,6 +6557,15 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {section === 'package_management' && (
+        <AdminCourseRegistrationPanel
+          courses={courses}
+          onUpdated={async () => {
+            await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
+          }}
+        />
       )}
 
       {section === 'reward_challenge' && (

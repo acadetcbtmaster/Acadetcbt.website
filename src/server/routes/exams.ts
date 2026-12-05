@@ -12,6 +12,7 @@ import {
 } from '../../db/schema.js';
 import { writeAuditLog } from '../lib/audit.js';
 import { normalizeDifficultyForDb } from '../lib/aiQuestionGenerator.js';
+import { hasStudentCourseAccess } from '../lib/coursePackages.js';
 import { gradeExamAnswers, type OptionLetter } from '../lib/examGrader.js';
 import {
   COURSE_VALUE_NAIRA,
@@ -56,6 +57,10 @@ async function hasActivePaidCourseRegistration(
   studentId: string,
   courseId: string
 ): Promise<boolean> {
+  if (await hasStudentCourseAccess(studentId, courseId)) {
+    return true;
+  }
+
   const db = getDb();
   const rows = await db
     .select({ id: courseRegistrations.id })

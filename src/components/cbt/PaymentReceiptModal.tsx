@@ -50,6 +50,11 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
 
   if (!receipt) return null;
 
+  const isPackageReceipt =
+    receipt.paymentScope === 'package' || Boolean(receipt.packageId);
+  const displayPackageOrCourseTitle = isPackageReceipt
+    ? receipt.packageName || receipt.courseTitle
+    : receipt.courseTitle;
   const formattedDate = formatReceiptDate(receipt.paymentDate);
   const formattedAmount = formatCurrency(receipt.amountPaid, receipt.currency);
 
@@ -122,9 +127,15 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
         ['Student Name', receipt.studentName],
         ['Email', receipt.studentEmail],
         ['WhatsApp Number', receipt.whatsappNumber || 'Not provided'],
-        ['Course Code', receipt.courseCode],
-        ['Course Title', receipt.courseTitle],
-        ['Amount Paid', `${formattedAmount} (Course Value ₦${receipt.courseValue.toLocaleString()} · Charges Absorbed)`, true],
+        [isPackageReceipt ? 'Package Scope' : 'Course Code', receipt.courseCode],
+        [isPackageReceipt ? 'Registration Package' : 'Course Title', displayPackageOrCourseTitle],
+        [
+          'Amount Paid',
+          isPackageReceipt
+            ? `${formattedAmount} (Official Registration Package · Charges Absorbed)`
+            : `${formattedAmount} (Course Value ₦${receipt.courseValue.toLocaleString()} · Charges Absorbed)`,
+          true,
+        ],
         ['Payment Reference', receipt.paymentReference, true],
         ['Payment Gateway', `${receipt.paymentGateway}${receipt.paymentChannel ? ` (${receipt.paymentChannel})` : ''}`],
         ['Payment Date', formattedDate],
@@ -204,9 +215,14 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
       ['Student Name', receipt.studentName],
       ['Email', receipt.studentEmail],
       ['WhatsApp Number', receipt.whatsappNumber || 'Not provided'],
-      ['Course Title', receipt.courseTitle],
-      ['Course Code', receipt.courseCode],
-      ['Amount Paid', `${formattedAmount} (Course value ₦${receipt.courseValue.toLocaleString()} · Charges absorbed)`],
+      [isPackageReceipt ? 'Registration Package' : 'Course Title', displayPackageOrCourseTitle],
+      [isPackageReceipt ? 'Package Scope' : 'Course Code', receipt.courseCode],
+      [
+        'Amount Paid',
+        isPackageReceipt
+          ? `${formattedAmount} (Official Registration Package · Charges Absorbed)`
+          : `${formattedAmount} (Course value ₦${receipt.courseValue.toLocaleString()} · Charges absorbed)`,
+      ],
       ['Payment Reference', receipt.paymentReference],
       ['Payment Gateway', `${receipt.paymentGateway}${receipt.paymentChannel ? ` (${receipt.paymentChannel})` : ''}`],
       ['Payment Date', formattedDate],
@@ -346,13 +362,17 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               </span>
             </div>
             <div className="px-3 py-2 flex items-start justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400 shrink-0">Course Title</span>
+              <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                {isPackageReceipt ? 'Registration Package' : 'Course Title'}
+              </span>
               <span className="font-extrabold text-[#0b337a] dark:text-blue-300 text-right">
-                {receipt.courseTitle}
+                {displayPackageOrCourseTitle}
               </span>
             </div>
             <div className="px-3 py-2 flex items-center justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Course Code</span>
+              <span className="text-slate-500 dark:text-slate-400">
+                {isPackageReceipt ? 'Package Scope' : 'Course Code'}
+              </span>
               <span className="font-extrabold text-slate-900 dark:text-white tabular-nums">
                 {receipt.courseCode}
               </span>
@@ -364,7 +384,9 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
                   {formattedAmount}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  Course Value: {formatCurrency(receipt.courseValue, receipt.currency)} · Charges Absorbed
+                  {isPackageReceipt
+                    ? 'Official Registration Package · Charges Absorbed'
+                    : `Course Value: ${formatCurrency(receipt.courseValue, receipt.currency)} · Charges Absorbed`}
                 </div>
               </div>
             </div>
@@ -402,7 +424,11 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
               className="w-full py-2.5 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 min-h-[42px]"
             >
               <MessageCircle className="w-4 h-4" />
-              <span>Join Course Tutorial WhatsApp Group</span>
+              <span>
+                {isPackageReceipt
+                  ? 'Join Package Tutorial Group'
+                  : 'Join Course Tutorial WhatsApp Group'}
+              </span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           )}

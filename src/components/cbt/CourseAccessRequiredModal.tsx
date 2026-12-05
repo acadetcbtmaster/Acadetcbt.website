@@ -1,15 +1,11 @@
 import { CreditCard, Lock, X } from 'lucide-react';
 import React from 'react';
-import { formatCurrency } from './CourseRegistrationView';
 
 interface CourseAccessRequiredModalProps {
   course: {
     id: string;
     code: string;
     title: string;
-    courseValue?: number;
-    registrationFee: number;
-    currency?: string;
   } | null;
   onClose: () => void;
   onRegisterNow: (courseId: string) => void;
@@ -42,32 +38,21 @@ export const CourseAccessRequiredModal: React.FC<CourseAccessRequiredModalProps>
 
         <div className="p-5 space-y-4">
           <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-            You have not registered for this course. Please complete your course registration to access the CBT examination.
+            This CBT course is currently locked. Register for an official Acadet registration package that includes{' '}
+            <strong>{course.code}</strong> to unlock this examination and its tutorial group.
           </p>
 
           <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/80 border border-[#d6e4fa] dark:border-slate-700 p-4 space-y-2 text-sm">
             <div className="flex justify-between gap-3">
-              <span className="text-slate-600 dark:text-slate-400">Course</span>
+              <span className="text-slate-600 dark:text-slate-400">Locked CBT Course</span>
               <span className="font-extrabold text-slate-900 dark:text-white text-right">
                 {course.code} — {course.title}
               </span>
             </div>
-            <div className="flex justify-between gap-3">
-              <span className="text-slate-600 dark:text-slate-400">Course Value</span>
-              <span className="font-bold text-slate-900 dark:text-white tabular-nums">
-                {formatCurrency(course.courseValue ?? course.registrationFee, course.currency)}
-              </span>
-            </div>
-            <div className="flex justify-between gap-3">
-              <span className="text-slate-600 dark:text-slate-400">Processing Charges</span>
-              <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                Absorbed by Acadet CBT
-              </span>
-            </div>
-            <div className="border-t border-[#d6e4fa] dark:border-slate-700 pt-2 flex justify-between gap-3">
-              <span className="font-extrabold text-[#082252] dark:text-white">Total Payable</span>
-              <span className="font-extrabold text-[#0a58ed] dark:text-blue-400 tabular-nums">
-                {formatCurrency(course.registrationFee, course.currency)}
+            <div className="flex justify-between gap-3 text-xs">
+              <span className="text-slate-600 dark:text-slate-400">Access Method</span>
+              <span className="font-bold text-[#0b337a] dark:text-blue-300 text-right">
+                Registration Package (or Verified Prior Payment)
               </span>
             </div>
           </div>
@@ -86,7 +71,7 @@ export const CourseAccessRequiredModal: React.FC<CourseAccessRequiredModalProps>
               className="px-5 py-2.5 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-sm font-extrabold shadow-sm flex items-center gap-2 min-h-[44px]"
             >
               <CreditCard className="w-4 h-4" />
-              <span>Register Now</span>
+              <span>View Registration Packages</span>
             </button>
           </div>
         </div>

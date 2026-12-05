@@ -1,6 +1,14 @@
 import { getPool } from '../../db/index.js';
 import { writeAuditLog } from './audit.js';
-import { generatePaymentSuccessNotification, normalizeWhatsappGroupLink } from './notifications.js';
+import {
+  acquireStudentAccessLock,
+  checkDuplicatePackageOverlap,
+} from './coursePackages.js';
+import {
+  generatePackagePaymentSuccessNotification,
+  generatePaymentSuccessNotification,
+  normalizeWhatsappGroupLink,
+} from './notifications.js';
 import {
   isValidPaymentReferenceFormat,
   nairaToKobo,
@@ -11,6 +19,7 @@ import {
 import {
   COURSE_VALUE_KOBO,
   COURSE_VALUE_NAIRA,
+  deriveDefaultCourseValueNaira,
   FEE_ABSORBER_LABEL,
   koboToNaira,
   reconcileCoursePayment,
@@ -35,6 +44,9 @@ export interface PaymentReceiptData {
   courseId: string;
   courseTitle: string;
   courseCode: string;
+  packageId?: string | null;
+  packageName?: string | null;
+  paymentScope?: 'course' | 'package';
   courseValue: number;
   amountPaid: number;
   currency: string;
@@ -57,7 +69,9 @@ export interface SettlementOutcome {
   payment: {
     id: string;
     studentId: string;
-    courseId: string;
+    courseId: string | null;
+    packageId?: string | null;
+    paymentScope?: 'course' | 'package';
     paymentReference: string;
     gateway: string;
     whatsappNumber: string | null;
@@ -80,7 +94,8 @@ export interface SettlementOutcome {
   registration: {
     id: string;
     studentId: string;
-    courseId: string;
+    courseId: string | null;
+    packageId?: string | null;
     paymentId: string;
     whatsappNumber: string | null;
     registrationStatus: string;
@@ -110,7 +125,9 @@ export class PaymentValidationError extends Error {
 interface LockedPaymentRow {
   id: string;
   student_id: string;
-  course_id: string;
+  course_id: string | null;
+  package_id: string | null;
+  payment_scope: 'course' | 'package';
   payment_reference: string;
   gateway: string;
   whatsapp_number: string | null;
@@ -131,13 +148,15 @@ interface LockedPaymentRow {
   created_at: Date;
 }
 
-const PAYMENT_RETURNING_COLS = `id, student_id, course_id, payment_reference, gateway, whatsapp_number, course_value::text, total_amount_charged::text, amount::text, currency, gateway_fee::text, gateway_fee_source, net_settlement_amount::text, settlement_variance::text, reconciliation_status, fee_absorbed_by, payment_channel, payment_status, gateway_transaction_id, paid_at, created_at`;
+const PAYMENT_RETURNING_COLS = `id, student_id, course_id, package_id, COALESCE(payment_scope, 'course') AS payment_scope, payment_reference, gateway, whatsapp_number, course_value::text, total_amount_charged::text, amount::text, currency, gateway_fee::text, gateway_fee_source, net_settlement_amount::text, settlement_variance::text, reconciliation_status, fee_absorbed_by, payment_channel, payment_status, gateway_transaction_id, paid_at, created_at`;
 
 function mapPaymentOutcome(row: LockedPaymentRow): SettlementOutcome['payment'] {
   return {
     id: row.id,
     studentId: row.student_id,
     courseId: row.course_id,
+    packageId: row.package_id,
+    paymentScope: row.payment_scope || (row.package_id ? 'package' : 'course'),
     paymentReference: row.payment_reference,
     gateway: row.gateway,
     whatsappNumber: row.whatsapp_number,
@@ -195,28 +214,56 @@ export async function settlePaystackTransaction(params: {
     }
 
     const pRow = lockedPaymentRes.rows[0];
-    const courseRes = await client.query<{
-      id: string;
-      code: string;
-      title: string;
-      course_value: string;
-      registration_fee: string;
-      currency: string;
-    }>(
-      `SELECT id, code, title, course_value::text, registration_fee::text, currency FROM courses WHERE id = $1 LIMIT 1`,
-      [pRow.course_id]
-    );
-    const cRow = courseRes.rows[0] || null;
-    const mappedCourse = cRow
-      ? {
-          id: cRow.id,
-          code: cRow.code,
-          title: cRow.title,
-          courseValue: cRow.course_value,
-          registrationFee: cRow.registration_fee,
-          currency: cRow.currency,
-        }
-      : null;
+    const isPackagePayment = pRow.payment_scope === 'package' || Boolean(pRow.package_id);
+
+    let mappedCourse: SettlementOutcome['course'] = null;
+    if (isPackagePayment && pRow.package_id) {
+      const pkgRes = await client.query<{
+        id: string;
+        name: string;
+        price: string;
+        currency: string;
+        tutorial_group_link: string | null;
+      }>(
+        `SELECT id, name, price::text, currency, tutorial_group_link
+         FROM registration_packages WHERE id = $1 LIMIT 1`,
+        [pRow.package_id]
+      );
+      const pkgRow = pkgRes.rows[0];
+      if (pkgRow) {
+        mappedCourse = {
+          id: pkgRow.id,
+          code: 'PACKAGE',
+          title: pkgRow.name,
+          courseValue: pkgRow.price,
+          registrationFee: pkgRow.price,
+          currency: pkgRow.currency || STANDARD_CURRENCY,
+        };
+      }
+    } else if (pRow.course_id) {
+      const courseRes = await client.query<{
+        id: string;
+        code: string;
+        title: string;
+        course_value: string;
+        registration_fee: string;
+        currency: string;
+      }>(
+        `SELECT id, code, title, course_value::text, registration_fee::text, currency FROM courses WHERE id = $1 LIMIT 1`,
+        [pRow.course_id]
+      );
+      const cRow = courseRes.rows[0] || null;
+      mappedCourse = cRow
+        ? {
+            id: cRow.id,
+            code: cRow.code,
+            title: cRow.title,
+            courseValue: cRow.course_value,
+            registrationFee: cRow.registration_fee,
+            currency: cRow.currency,
+          }
+        : null;
+    }
 
     // Ensure Paystack verified reference matches the locked payment reference
     if (reference !== pRow.payment_reference) {
@@ -228,6 +275,52 @@ export async function settlePaystackTransaction(params: {
 
     // If payment already settled successfully, return idempotently without duplicating registration
     if (pRow.payment_status === 'successful') {
+      if (isPackagePayment && pRow.package_id) {
+        const existingPkgReg = await client.query<{
+          id: string;
+          student_id: string;
+          package_id: string;
+          payment_id: string;
+          whatsapp_number: string | null;
+          status: string;
+          registered_at: Date;
+        }>(
+          `SELECT id, student_id, package_id, payment_id, whatsapp_number, status, registered_at
+           FROM student_package_registrations
+           WHERE student_id = $1 AND package_id = $2 AND status = 'active'
+           LIMIT 1`,
+          [pRow.student_id, pRow.package_id]
+        );
+        await client.query('COMMIT');
+        const hasPkgReg = existingPkgReg.rows.length > 0;
+        const isShortfall = pRow.reconciliation_status === 'shortfall';
+        return {
+          verificationResult:
+            hasPkgReg && !isShortfall ? 'already_registered' : 'awaiting_admin_review',
+          paymentStatus: 'successful',
+          alreadyProcessed: true,
+          unlocked: hasPkgReg && !isShortfall,
+          message:
+            hasPkgReg && !isShortfall
+              ? 'This payment has already been verified. Your registration package and CBT courses are active.'
+              : 'Payment confirmed, awaiting administrator review due to settlement variance or overlapping course registration.',
+          payment: mapPaymentOutcome(pRow),
+          registration: existingPkgReg.rows[0]
+            ? {
+                id: existingPkgReg.rows[0].id,
+                studentId: existingPkgReg.rows[0].student_id,
+                courseId: null,
+                packageId: existingPkgReg.rows[0].package_id,
+                paymentId: existingPkgReg.rows[0].payment_id,
+                whatsappNumber: existingPkgReg.rows[0].whatsapp_number,
+                registrationStatus: existingPkgReg.rows[0].status,
+                registeredAt: existingPkgReg.rows[0].registered_at,
+              }
+            : null,
+          course: mappedCourse,
+        };
+      }
+
       const existingReg = await client.query<{
         id: string;
         student_id: string;
@@ -302,7 +395,7 @@ export async function settlePaystackTransaction(params: {
           ? Math.round(paystackData.fees)
           : null;
 
-      // Detect Paystack dashboard "Pass fees to customers" gross-up against course expectedKobo
+      // Detect Paystack dashboard "Pass fees to customers" gross-up against expectedKobo
       const isPaystackFeePassThrough =
         reportedFeesKobo !== null &&
         reportedFeesKobo > 0 &&
@@ -313,7 +406,7 @@ export async function settlePaystackTransaction(params: {
 
       if (!Number.isFinite(actualKobo) || (actualKobo > expectedKobo && !isPaystackFeePassThrough)) {
         throw new PaymentValidationError(
-          `Student charge exceeds configured course price ₦${koboToNaira(expectedKobo).toLocaleString()} (${expectedKobo} kobo): received ${actualKobo} kobo. In Paystack Dashboard → Settings → Preferences → Transaction fees, uncheck "Pass fees to customers" so Acadet CBT absorbs the charges.`,
+          `Student charge exceeds configured price ₦${koboToNaira(expectedKobo).toLocaleString()} (${expectedKobo} kobo): received ${actualKobo} kobo. In Paystack Dashboard → Settings → Preferences → Transaction fees, uncheck "Pass fees to customers" so Acadet CBT absorbs the charges.`,
           400
         );
       }
@@ -334,12 +427,22 @@ export async function settlePaystackTransaction(params: {
         );
       }
 
-      const metaCourseId = paystackData.metadata?.course_id;
-      if (typeof metaCourseId === 'string' && metaCourseId !== pRow.course_id) {
-        throw new PaymentValidationError(
-          'Transaction metadata course_id does not match the initialized course.',
-          400
-        );
+      if (isPackagePayment && pRow.package_id) {
+        const metaPkgId = paystackData.metadata?.package_id;
+        if (typeof metaPkgId === 'string' && metaPkgId !== pRow.package_id) {
+          throw new PaymentValidationError(
+            'Transaction metadata package_id does not match the initialized package.',
+            400
+          );
+        }
+      } else {
+        const metaCourseId = paystackData.metadata?.course_id;
+        if (typeof metaCourseId === 'string' && metaCourseId !== pRow.course_id) {
+          throw new PaymentValidationError(
+            'Transaction metadata course_id does not match the initialized course.',
+            400
+          );
+        }
       }
 
       const metaStudentId = paystackData.metadata?.student_id;
@@ -350,7 +453,7 @@ export async function settlePaystackTransaction(params: {
         );
       }
 
-      // Compute actual Paystack transaction charges and verify net settlement covers ₦2,300 course value
+      // Compute actual Paystack transaction charges and verify net settlement
       const courseValueKobo = pRow.course_value
         ? nairaToKobo(pRow.course_value)
         : COURSE_VALUE_KOBO;
@@ -418,6 +521,7 @@ export async function settlePaystackTransaction(params: {
         ]
       );
 
+      let unlockedPackageReg: SettlementOutcome['registration'] = null;
       let regRow: {
         id: string;
         student_id: string;
@@ -427,8 +531,77 @@ export async function settlePaystackTransaction(params: {
         registration_status: string;
         registered_at: Date;
       } | null = null;
+      let packageOverlapMessage: string | null = null;
 
-      if (reconciliation.coversCourseValue) {
+      if (isPackagePayment && pRow.package_id) {
+        if (reconciliation.coversCourseValue) {
+          await acquireStudentAccessLock(client, pRow.student_id);
+          const overlap = await checkDuplicatePackageOverlap(
+            pRow.student_id,
+            pRow.package_id,
+            client
+          );
+
+          if (overlap.alreadyRegisteredPackage || overlap.overlappingCourses.length > 0) {
+            const overlapList = overlap.overlappingCourses.map((c) => c.code).join(', ');
+            packageOverlapMessage = overlap.alreadyRegisteredPackage
+              ? 'You already have an active registration for this package. Support has logged this payment for administrator review.'
+              : `Payment received, but one or more courses in this package are already unlocked on your account (${overlapList}). Support has queued this transaction for review.`;
+          } else {
+            const pkgRegRes = await client.query<{
+              id: string;
+              student_id: string;
+              package_id: string;
+              payment_id: string;
+              whatsapp_number: string | null;
+              status: string;
+              registered_at: Date;
+            }>(
+              `INSERT INTO student_package_registrations (
+                 student_id, package_id, payment_id, registration_source,
+                 status, whatsapp_number, registered_at
+               )
+               VALUES ($1, $2, $3, 'package_payment', 'active', $4, NOW())
+               ON CONFLICT DO NOTHING
+               RETURNING id, student_id, package_id, payment_id, whatsapp_number, status, registered_at`,
+              [pRow.student_id, pRow.package_id, pRow.id, resolvedWhatsapp]
+            );
+
+            const insertedPkgReg = pkgRegRes.rows[0];
+            if (insertedPkgReg) {
+              for (const pc of overlap.packageCourses) {
+                await client.query(
+                  `INSERT INTO student_cbt_access_grants (
+                     student_id, course_id, access_source, package_id,
+                     package_registration_id, payment_id, status, grant_note, granted_at
+                   )
+                   VALUES ($1, $2, 'package_payment', $3, $4, $5, 'active', $6, NOW())
+                   ON CONFLICT DO NOTHING`,
+                  [
+                    pRow.student_id,
+                    pc.courseId,
+                    pRow.package_id,
+                    insertedPkgReg.id,
+                    pRow.id,
+                    `Unlocked via Paystack package payment (${pRow.payment_reference})`,
+                  ]
+                );
+              }
+
+              unlockedPackageReg = {
+                id: insertedPkgReg.id,
+                studentId: insertedPkgReg.student_id,
+                courseId: null,
+                packageId: insertedPkgReg.package_id,
+                paymentId: insertedPkgReg.payment_id,
+                whatsappNumber: insertedPkgReg.whatsapp_number,
+                registrationStatus: insertedPkgReg.status,
+                registeredAt: insertedPkgReg.registered_at,
+              };
+            }
+          }
+        }
+      } else if (reconciliation.coversCourseValue && pRow.course_id) {
         const existingActive = await client.query<{
           id: string;
           student_id: string;
@@ -464,31 +637,57 @@ export async function settlePaystackTransaction(params: {
           );
           regRow = insertedReg.rows[0] || null;
         }
+        if (regRow) {
+          await client.query(
+            `INSERT INTO student_cbt_access_grants (
+               student_id, course_id, access_source, payment_id, legacy_registration_id,
+               status, grant_note, granted_at
+             )
+             VALUES ($1, $2, 'legacy_paystack', $3, $4, 'active', $5, NOW())
+             ON CONFLICT DO NOTHING`,
+            [
+              pRow.student_id,
+              pRow.course_id,
+              pRow.id,
+              regRow.id,
+              `Unlocked via Paystack payment (${pRow.payment_reference})`,
+            ]
+          );
+        }
       }
 
       const finalP = updatedPay.rows[0];
       await client.query('COMMIT');
 
+      const unlocked = isPackagePayment
+        ? Boolean(unlockedPackageReg) && reconciliation.coversCourseValue
+        : Boolean(regRow) && reconciliation.coversCourseValue;
+
       outcome = {
-        verificationResult: reconciliation.coversCourseValue ? 'successful' : 'awaiting_admin_review',
+        verificationResult: unlocked ? 'successful' : 'awaiting_admin_review',
         paymentStatus: 'successful',
         alreadyProcessed: false,
-        unlocked: Boolean(regRow) && reconciliation.coversCourseValue,
-        message: reconciliation.coversCourseValue
-          ? 'Payment verified successfully! Your course registration is now active.'
-          : `Payment received (₦${reconciliation.totalChargedNaira.toLocaleString()}), but net settlement after Paystack fees (₦${reconciliation.netSettlementNaira.toLocaleString()}) is below the ₦${reconciliation.courseValueNaira.toLocaleString()} course value.`,
+        unlocked,
+        message: unlocked
+          ? isPackagePayment
+            ? 'Payment verified successfully! Your registration package and all included CBT courses are now unlocked.'
+            : 'Payment verified successfully! Your course registration is now active.'
+          : packageOverlapMessage ||
+            `Payment received (₦${reconciliation.totalChargedNaira.toLocaleString()}), but net settlement after Paystack fees (₦${reconciliation.netSettlementNaira.toLocaleString()}) is below the ₦${reconciliation.courseValueNaira.toLocaleString()} required value.`,
         payment: mapPaymentOutcome(finalP),
-        registration: regRow
-          ? {
-              id: regRow.id,
-              studentId: regRow.student_id,
-              courseId: regRow.course_id,
-              paymentId: regRow.payment_id,
-              whatsappNumber: regRow.whatsapp_number,
-              registrationStatus: regRow.registration_status,
-              registeredAt: regRow.registered_at,
-            }
-          : null,
+        registration: isPackagePayment
+          ? unlockedPackageReg
+          : regRow
+            ? {
+                id: regRow.id,
+                studentId: regRow.student_id,
+                courseId: regRow.course_id,
+                paymentId: regRow.payment_id,
+                whatsappNumber: regRow.whatsapp_number,
+                registrationStatus: regRow.registration_status,
+                registeredAt: regRow.registered_at,
+              }
+            : null,
         course: mappedCourse,
       };
     } else if (
@@ -566,6 +765,8 @@ export async function settlePaystackTransaction(params: {
         source,
         reference,
         courseId: outcome.payment.courseId,
+        packageId: outcome.payment.packageId ?? null,
+        paymentScope: outcome.payment.paymentScope ?? 'course',
         courseValue: outcome.payment.courseValue,
         totalAmountCharged: outcome.payment.totalAmountCharged,
         gatewayFee: outcome.payment.gatewayFee,
@@ -578,15 +779,27 @@ export async function settlePaystackTransaction(params: {
 
     if (outcome.paymentStatus === 'successful' && outcome.unlocked && outcome.registration) {
       try {
-        await generatePaymentSuccessNotification({
-          studentId: outcome.payment.studentId,
-          courseId: outcome.payment.courseId,
-          paymentId: outcome.payment.id,
-          paymentReference: outcome.payment.paymentReference,
-          totalAmountChargedNaira: Number(
-            outcome.payment.totalAmountCharged || outcome.payment.amount
-          ),
-        });
+        if (outcome.payment.paymentScope === 'package' && outcome.payment.packageId) {
+          await generatePackagePaymentSuccessNotification({
+            studentId: outcome.payment.studentId,
+            packageId: outcome.payment.packageId,
+            paymentId: outcome.payment.id,
+            paymentReference: outcome.payment.paymentReference,
+            totalAmountChargedNaira: Number(
+              outcome.payment.totalAmountCharged || outcome.payment.amount
+            ),
+          });
+        } else if (outcome.payment.courseId) {
+          await generatePaymentSuccessNotification({
+            studentId: outcome.payment.studentId,
+            courseId: outcome.payment.courseId,
+            paymentId: outcome.payment.id,
+            paymentReference: outcome.payment.paymentReference,
+            totalAmountChargedNaira: Number(
+              outcome.payment.totalAmountCharged || outcome.payment.amount
+            ),
+          });
+        }
       } catch (notifErr) {
         console.warn('[Notification] Failed creating payment success notification:', notifErr);
       }
@@ -615,9 +828,12 @@ export async function buildPaymentReceiptById(
     student_name: string;
     student_email: string;
     whatsapp_number: string | null;
-    course_id: string;
-    course_title: string;
-    course_code: string;
+    payment_scope: 'course' | 'package';
+    course_id: string | null;
+    course_title: string | null;
+    course_code: string | null;
+    package_id: string | null;
+    package_name: string | null;
     course_value: string;
     total_amount_charged: string;
     amount: string;
@@ -630,17 +846,22 @@ export async function buildPaymentReceiptById(
     paid_at: Date | null;
     created_at: Date;
     registration_status: string | null;
+    package_reg_status: string | null;
     whatsapp_group_link: string | null;
+    tutorial_group_link: string | null;
   }>(
     `SELECT
        p.id AS payment_id,
        p.student_id,
        COALESCE(u.full_name, 'Acadet CBT Student') AS student_name,
        COALESCE(u.email, '') AS student_email,
-       COALESCE(cr.whatsapp_number, p.whatsapp_number, u.whatsapp_number) AS whatsapp_number,
+       COALESCE(spr.whatsapp_number, cr.whatsapp_number, p.whatsapp_number, u.whatsapp_number) AS whatsapp_number,
+       COALESCE(p.payment_scope, 'course') AS payment_scope,
        c.id AS course_id,
        c.title AS course_title,
        c.code AS course_code,
+       rp.id AS package_id,
+       rp.name AS package_name,
        p.course_value::text AS course_value,
        p.total_amount_charged::text AS total_amount_charged,
        p.amount::text AS amount,
@@ -653,14 +874,19 @@ export async function buildPaymentReceiptById(
        p.paid_at,
        p.created_at,
        cr.registration_status,
-       c.whatsapp_group_link
+       spr.status AS package_reg_status,
+       c.whatsapp_group_link,
+       rp.tutorial_group_link
      FROM payments p
      LEFT JOIN users u ON u.id = p.student_id
-     INNER JOIN courses c ON c.id = p.course_id
+     LEFT JOIN courses c ON c.id = p.course_id
+     LEFT JOIN registration_packages rp ON rp.id = p.package_id
      LEFT JOIN course_registrations cr
-       ON cr.payment_id = p.id OR (cr.student_id = p.student_id AND cr.course_id = p.course_id AND cr.registration_status = 'active')
+       ON cr.payment_id = p.id OR (p.course_id IS NOT NULL AND cr.student_id = p.student_id AND cr.course_id = p.course_id AND cr.registration_status = 'active')
+     LEFT JOIN student_package_registrations spr
+       ON spr.payment_id = p.id OR (p.package_id IS NOT NULL AND spr.student_id = p.student_id AND spr.package_id = p.package_id AND spr.status = 'active')
      WHERE p.id = $1
-     ORDER BY (cr.registration_status = 'active') DESC NULLS LAST
+     ORDER BY (cr.registration_status = 'active') DESC NULLS LAST, (spr.status = 'active') DESC NULLS LAST
      LIMIT 1`,
     [paymentId]
   );
@@ -674,15 +900,19 @@ export async function buildPaymentReceiptById(
     return null;
   }
 
-  const isActive = row.registration_status === 'active';
+  const isPkg = row.payment_scope === 'package' || Boolean(row.package_id);
+  const isActive = isPkg ? row.package_reg_status === 'active' : row.registration_status === 'active';
   return {
     paymentId: row.payment_id,
     studentName: row.student_name,
     studentEmail: row.student_email,
     whatsappNumber: row.whatsapp_number,
-    courseId: row.course_id,
-    courseTitle: row.course_title,
-    courseCode: row.course_code,
+    courseId: row.course_id || row.package_id || '',
+    courseTitle: isPkg ? row.package_name || 'Registration Package' : row.course_title || 'Course Registration',
+    courseCode: isPkg ? 'PACKAGE' : row.course_code || 'COURSE',
+    packageId: row.package_id,
+    packageName: row.package_name,
+    paymentScope: isPkg ? 'package' : 'course',
     courseValue: Number(row.course_value || COURSE_VALUE_NAIRA),
     amountPaid: Number(row.total_amount_charged || row.amount || TOTAL_STUDENT_PAYABLE_NAIRA),
     currency: row.currency || STANDARD_CURRENCY,
@@ -693,7 +923,9 @@ export async function buildPaymentReceiptById(
     paymentDate: (row.paid_at || row.created_at).toISOString(),
     paymentStatus: 'SUCCESSFUL',
     registrationStatus: 'ACTIVE',
-    whatsappGroupLink: isActive ? normalizeWhatsappGroupLink(row.whatsapp_group_link) : null,
+    whatsappGroupLink: isActive
+      ? normalizeWhatsappGroupLink(isPkg ? row.tutorial_group_link : row.whatsapp_group_link)
+      : null,
   };
 }
 
@@ -701,6 +933,7 @@ export async function recordPaymentVerificationLog(params: {
   studentId?: string | null;
   paymentId?: string | null;
   courseId?: string | null;
+  packageId?: string | null;
   paymentReference: string;
   verificationSource: 'student_manual' | 'callback' | 'webhook' | 'admin_reverify' | 'admin_review';
   verificationResult: PaymentVerificationResult;
@@ -718,6 +951,7 @@ export async function recordPaymentVerificationLog(params: {
        student_id,
        payment_id,
        course_id,
+       package_id,
        payment_reference,
        verification_source,
        verification_result,
@@ -735,15 +969,16 @@ export async function recordPaymentVerificationLog(params: {
        resolution_note
      )
      VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8,
-       $9, $10, $11, $12, $13, $14::jsonb,
-       $15, $16, $17, $18
+       $1, $2, $3, $4, $5, $6, $7, $8, $9,
+       $10, $11, $12, $13, $14, $15::jsonb,
+       $16, $17, $18, $19
      )
      RETURNING id`,
     [
       params.studentId || null,
       params.paymentId || null,
       params.courseId || null,
+      params.packageId || null,
       params.paymentReference,
       params.verificationSource,
       params.verificationResult,
@@ -791,17 +1026,27 @@ export async function verifyAndSettleStudentReference(params: {
 
   const pool = getPool();
 
-  // Check if reference already exists locally
+  // Check if reference already exists locally (supports both single-course & package payments)
   const localPayRes = await pool.query<
     LockedPaymentRow & {
-      course_code: string;
-      course_title: string;
-      course_reg_fee: string;
+      course_code: string | null;
+      course_title: string | null;
+      course_reg_fee: string | null;
+      package_name: string | null;
+      package_price: string | null;
     }
   >(
-    `SELECT p.*, c.code AS course_code, c.title AS course_title, c.registration_fee::text AS course_reg_fee
+    `SELECT
+       p.*,
+       COALESCE(p.payment_scope, 'course') AS payment_scope,
+       c.code AS course_code,
+       c.title AS course_title,
+       c.registration_fee::text AS course_reg_fee,
+       rp.name AS package_name,
+       rp.price::text AS package_price
      FROM payments p
-     INNER JOIN courses c ON c.id = p.course_id
+     LEFT JOIN courses c ON c.id = p.course_id
+     LEFT JOIN registration_packages rp ON rp.id = p.package_id
      WHERE p.payment_reference = $1
      LIMIT 1`,
     [reference]
@@ -875,6 +1120,7 @@ export async function verifyAndSettleStudentReference(params: {
         studentId: localPayment.student_id,
         paymentId: localPayment.id,
         courseId: localPayment.course_id,
+        packageId: localPayment.package_id,
         paymentReference: reference,
         verificationSource: params.source,
         verificationResult: finalResult,
@@ -900,6 +1146,7 @@ export async function verifyAndSettleStudentReference(params: {
           studentId: localPayment.student_id,
           paymentId: localPayment.id,
           courseId: localPayment.course_id,
+          packageId: localPayment.package_id,
           paymentReference: reference,
           verificationSource: params.source,
           verificationResult: 'not_found',
@@ -916,14 +1163,25 @@ export async function verifyAndSettleStudentReference(params: {
             'We could not locate this payment reference. Please check the reference and try again.',
           payment: mapPaymentOutcome(localPayment),
           registration: null,
-          course: {
-            id: localPayment.course_id,
-            code: localPayment.course_code,
-            title: localPayment.course_title,
-            courseValue: localPayment.course_value,
-            registrationFee: localPayment.course_reg_fee,
-            currency: localPayment.currency,
-          },
+          course: localPayment.package_id
+            ? {
+                id: localPayment.package_id,
+                code: 'PACKAGE',
+                title: localPayment.package_name || 'Registration Package',
+                courseValue: localPayment.package_price || localPayment.course_value,
+                registrationFee: localPayment.package_price || localPayment.total_amount_charged,
+                currency: localPayment.currency,
+              }
+            : localPayment.course_id
+              ? {
+                  id: localPayment.course_id,
+                  code: localPayment.course_code || 'COURSE',
+                  title: localPayment.course_title || 'Course Registration',
+                  courseValue: localPayment.course_value,
+                  registrationFee: localPayment.course_reg_fee || localPayment.total_amount_charged,
+                  currency: localPayment.currency,
+                }
+              : null,
           receipt: null,
         };
       }
@@ -951,6 +1209,7 @@ export async function verifyAndSettleStudentReference(params: {
       studentId: localPayment.student_id,
       paymentId: localPayment.id,
       courseId: localPayment.course_id,
+      packageId: localPayment.package_id,
       paymentReference: reference,
       verificationSource: params.source,
       verificationResult: vResult,
@@ -1181,6 +1440,169 @@ export async function verifyAndSettleStudentReference(params: {
         403
       );
     }
+  }
+
+  // Resolve target course or registration package from trusted Paystack metadata
+  const metaPackageId =
+    typeof paystackData.metadata?.package_id === 'string'
+      ? paystackData.metadata.package_id.trim()
+      : null;
+
+  if (metaPackageId) {
+    const pkgRes = await pool.query<{
+      id: string;
+      name: string;
+      price: string;
+      currency: string;
+      status: string;
+    }>(
+      `SELECT id, name, price::text, currency, status
+       FROM registration_packages WHERE id::text = $1 LIMIT 1`,
+      [metaPackageId]
+    );
+    const matchedPkg = pkgRes.rows[0] || null;
+    const paystackEmailPkg = String(paystackData.customer?.email || '').trim().toLowerCase();
+    const userEmailLowerPkg = params.requestingUser.email.trim().toLowerCase();
+    const studentMatchedPkg = metaStudentId === params.requestingUser.id || paystackEmailPkg === userEmailLowerPkg;
+
+    const expectedPkgKobo = matchedPkg ? nairaToKobo(matchedPkg.price) : 0;
+    const expectedPkgCurrency = (matchedPkg?.currency || STANDARD_CURRENCY).toUpperCase();
+    const actualPkgKobo = Number(paystackData.amount);
+    const actualPkgCurrency = String(paystackData.currency || '').toUpperCase();
+    const reportedPkgFees =
+      typeof paystackData.fees === 'number' && Number.isFinite(paystackData.fees)
+        ? Math.round(paystackData.fees)
+        : null;
+    const isPassThroughPkg =
+      reportedPkgFees !== null &&
+      reportedPkgFees > 0 &&
+      expectedPkgKobo > 0 &&
+      Number.isFinite(actualPkgKobo) &&
+      actualPkgKobo > expectedPkgKobo &&
+      Math.abs(actualPkgKobo - reportedPkgFees - expectedPkgKobo) <= 1;
+    const amountValidPkg =
+      Boolean(matchedPkg) &&
+      actualPkgCurrency === expectedPkgCurrency &&
+      (actualPkgKobo === expectedPkgKobo || isPassThroughPkg);
+
+    if (!studentMatchedPkg || !matchedPkg || !amountValidPkg) {
+      await recordPaymentVerificationLog({
+        studentId: params.requestingUser.id,
+        packageId: matchedPkg?.id || null,
+        paymentReference: reference,
+        verificationSource: params.source,
+        verificationResult: 'awaiting_admin_review',
+        paymentStatus: 'successful',
+        registrationStatus: 'not_activated',
+        paystackData,
+        reason: 'Package payment verification requires administrator matching review.',
+      });
+      return {
+        verificationResult: 'awaiting_admin_review',
+        paymentStatus: 'successful',
+        alreadyProcessed: false,
+        unlocked: false,
+        message:
+          'Your Paystack payment was confirmed, but automatic package verification requires administrator review.',
+        payment: null,
+        registration: null,
+        course: null,
+        receipt: null,
+      };
+    }
+
+    const overlap = await checkDuplicatePackageOverlap(params.requestingUser.id, matchedPkg.id, pool);
+    if (overlap.alreadyRegisteredPackage || overlap.overlappingCourses.length > 0) {
+      await recordPaymentVerificationLog({
+        studentId: params.requestingUser.id,
+        packageId: matchedPkg.id,
+        paymentReference: reference,
+        verificationSource: params.source,
+        verificationResult: 'awaiting_admin_review',
+        paymentStatus: 'successful',
+        registrationStatus: 'active',
+        paystackData,
+        reason: `Student already has active CBT course access overlapping package ${matchedPkg.name}.`,
+      });
+      return {
+        verificationResult: 'awaiting_admin_review',
+        paymentStatus: 'successful',
+        alreadyProcessed: true,
+        unlocked: false,
+        message:
+          'You already have active access for one or more courses in this package. This transaction has been queued for administrator review.',
+        payment: null,
+        registration: null,
+        course: {
+          id: matchedPkg.id,
+          code: 'PACKAGE',
+          title: matchedPkg.name,
+          courseValue: matchedPkg.price,
+          registrationFee: matchedPkg.price,
+          currency: matchedPkg.currency,
+        },
+        receipt: null,
+      };
+    }
+
+    const pkgPriceNum = Number(matchedPkg.price);
+    const derivedValue = deriveDefaultCourseValueNaira(pkgPriceNum);
+    const recoveredWhatsapp =
+      (typeof paystackData.metadata?.whatsapp_number === 'string' &&
+        paystackData.metadata.whatsapp_number.trim()) ||
+      params.requestingUser.whatsappNumber ||
+      null;
+
+    await pool.query(
+      `INSERT INTO payments (
+         student_id, course_id, package_id, payment_scope, payment_reference,
+         gateway, whatsapp_number, course_value, total_amount_charged, amount,
+         currency, reconciliation_status, fee_absorbed_by, payment_status
+       )
+       VALUES ($1, NULL, $2, 'package', $3, 'paystack', $4, $5, $6, $7, $8, 'pending', $9, 'pending')
+       ON CONFLICT (payment_reference) DO NOTHING`,
+      [
+        params.requestingUser.id,
+        matchedPkg.id,
+        reference,
+        recoveredWhatsapp,
+        derivedValue.toFixed(2),
+        pkgPriceNum.toFixed(2),
+        pkgPriceNum.toFixed(2),
+        expectedPkgCurrency,
+        FEE_ABSORBER_LABEL,
+      ]
+    );
+
+    const recoveredPkgOutcome = await settlePaystackTransaction({
+      paystackData,
+      actorUserId: params.requestingUser.id,
+      source: 'verify_endpoint',
+      ipAddress: params.ipAddress,
+    });
+
+    const finalPkgResult: PaymentVerificationResult =
+      recoveredPkgOutcome.paymentStatus === 'successful' && recoveredPkgOutcome.unlocked
+        ? 'successful'
+        : 'awaiting_admin_review';
+
+    await recordPaymentVerificationLog({
+      studentId: params.requestingUser.id,
+      paymentId: recoveredPkgOutcome.payment?.id || null,
+      packageId: matchedPkg.id,
+      paymentReference: reference,
+      verificationSource: params.source,
+      verificationResult: finalPkgResult,
+      paymentStatus: recoveredPkgOutcome.paymentStatus,
+      registrationStatus: recoveredPkgOutcome.unlocked ? 'active' : 'not_activated',
+      paystackData,
+      reason: 'Recovered successful Paystack package payment previously missing from local records.',
+    });
+
+    return {
+      ...recoveredPkgOutcome,
+      verificationResult: finalPkgResult,
+    };
   }
 
   // Resolve target course from trusted Paystack metadata

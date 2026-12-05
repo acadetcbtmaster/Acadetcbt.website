@@ -191,3 +191,73 @@ export async function generatePaymentSuccessNotification(params: {
     idempotencyKey: `payment_success:${params.paymentId}`,
   });
 }
+
+export async function generatePackagePaymentSuccessNotification(params: {
+  studentId: string;
+  packageId: string;
+  paymentId: string;
+  paymentReference: string;
+  totalAmountChargedNaira: number;
+}): Promise<CreatedNotificationRow | null> {
+  const pool = getPool();
+
+  const [lookup, coursesRes] = await Promise.all([
+    pool.query<{
+      studentName: string;
+      packageName: string;
+      tutorialGroupLink: string | null;
+    }>(
+      `SELECT
+         u.full_name AS "studentName",
+         rp.name AS "packageName",
+         rp.tutorial_group_link AS "tutorialGroupLink"
+       FROM users u
+       INNER JOIN registration_packages rp ON rp.id = $2
+       WHERE u.id = $1
+       LIMIT 1`,
+      [params.studentId, params.packageId]
+    ),
+    pool.query<{ code: string }>(
+      `SELECT c.code
+       FROM registration_package_courses rpc
+       INNER JOIN courses c ON c.id = rpc.course_id
+       WHERE rpc.package_id = $1
+       ORDER BY rpc.sort_order ASC, c.code ASC`,
+      [params.packageId]
+    ),
+  ]);
+
+  const info = lookup.rows[0];
+  if (!info) return null;
+
+  const safeGroupLink = normalizeWhatsappGroupLink(info.tutorialGroupLink);
+  const amountFormatted = `₦${Math.round(params.totalAmountChargedNaira).toLocaleString('en-NG')}`;
+  const courseList = coursesRes.rows.map((r) => r.code).join(', ') || 'All Package CBTs';
+
+  const lines = [
+    `Hello ${info.studentName},`,
+    `Your payment of ${amountFormatted} (Ref: ${params.paymentReference}) for registration package "${info.packageName}" has been verified and confirmed.`,
+    `Included CBT courses unlocked: ${courseList}.`,
+  ];
+
+  if (safeGroupLink) {
+    lines.push(
+      `Use the invitation link below to join the tutorial group for updates, schedules, and study guidance.`
+    );
+  }
+
+  return createStudentNotification({
+    recipientUserId: params.studentId,
+    senderUserId: null,
+    senderName: 'Acadet CBT System',
+    notificationType: 'payment_success',
+    title: `Package Registered: ${info.packageName}`,
+    message: lines.join('\n\n'),
+    courseId: null,
+    paymentId: params.paymentId,
+    actionLabel: safeGroupLink ? `Join Tutorial Group` : null,
+    actionUrl: safeGroupLink,
+    idempotencyKey: `payment_success:${params.paymentId}`,
+  });
+}
+

@@ -12,6 +12,7 @@ import type {
   AdminPaymentVerificationLog,
   AdminQuestionItem,
   AdminRegistrationItem,
+  AdminRegistrationReportsResponse,
   AdminStudentProfile,
   AiSettingsSummary,
   AnnouncementItem,
@@ -24,8 +25,12 @@ import type {
   MaterialCategory,
   MaterialPaymentInitResponse,
   MaterialPublicationStatus,
+  MigrationGrantResponse,
+  MigrationMatchMode,
+  MigrationPreviewResponse,
   NotificationType,
   OptionLetter,
+  PackageStatus,
   PaymentBackupSummary,
   PaymentInitializeResponse,
   PaymentReceiptData,
@@ -40,6 +45,7 @@ import type {
   QuestionPublicationStatus,
   QuestionStatsResponse,
   RegisteredCourseItem,
+  RegistrationPackageAdminItem,
   ResultsOverview,
   RewardChallengeAdminOverview,
   RewardChallengeAdminParticipantItem,
@@ -57,8 +63,11 @@ import type {
   SafeUser,
   SiteBrandingData,
   StudentMaterialPurchaseItem,
+  StudentMigrationLogItem,
   StudentNotificationItem,
   StudentPaymentRecord,
+  StudentRegistrationPackageItem,
+  StudentRegistrationsResponse,
   StudyMaterialCourseSummary,
   StudyMaterialItem,
   UserPreferences,
@@ -289,6 +298,10 @@ export const api = {
     getCourses: () => request<{ courses: CourseCatalogueItem[] }>('/api/catalog/courses'),
     getMyCourses: () =>
       request<{ registeredCourses: RegisteredCourseItem[] }>('/api/catalog/my-courses'),
+    getPackages: () =>
+      request<{ packages: StudentRegistrationPackageItem[] }>('/api/catalog/packages'),
+    getMyRegistrations: () =>
+      request<StudentRegistrationsResponse>('/api/catalog/my-registrations'),
     getAnnouncements: () =>
       request<{ announcements: AnnouncementItem[] }>('/api/catalog/announcements'),
     getActivity: () => request<ActivitySummary>('/api/catalog/activity'),
@@ -311,6 +324,12 @@ export const api = {
       request<PaymentInitializeResponse>('/api/payments/initialize', {
         method: 'POST',
         body: JSON.stringify({ courseId, whatsappNumber }),
+      }),
+
+    initializePackage: (packageId: string, whatsappNumber: string) =>
+      request<PaymentInitializeResponse>('/api/payments/initialize-package', {
+        method: 'POST',
+        body: JSON.stringify({ packageId, whatsappNumber }),
       }),
 
     verify: (reference: string, source: 'student_manual' | 'callback' = 'student_manual') =>
@@ -1577,5 +1596,113 @@ export const api = {
           }
         ),
     },
+
+    packages: {
+      list: () =>
+        request<{ packages: RegistrationPackageAdminItem[] }>('/api/admin/packages'),
+
+      create: (payload: {
+        name: string;
+        description: string;
+        price: number;
+        courseIds: string[];
+        tutorialGroupLink?: string | null;
+        status: PackageStatus;
+      }) =>
+        request<{ package: RegistrationPackageAdminItem }>('/api/admin/packages', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+
+      update: (
+        id: string,
+        payload: {
+          name?: string;
+          description?: string;
+          price?: number;
+          courseIds?: string[];
+          tutorialGroupLink?: string | null;
+          status?: PackageStatus;
+        }
+      ) =>
+        request<{ package: RegistrationPackageAdminItem }>(
+          `/api/admin/packages/${encodeURIComponent(id)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          }
+        ),
+
+      updateStatus: (id: string, status: PackageStatus) =>
+        request<{ package: RegistrationPackageAdminItem }>(
+          `/api/admin/packages/${encodeURIComponent(id)}/status`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ status }),
+          }
+        ),
+    },
+
+    migration: {
+      preview: (payload: {
+        packageId: string;
+        courseIds: string[];
+        matchMode: MigrationMatchMode;
+        search?: string;
+      }) =>
+        request<MigrationPreviewResponse>('/api/admin/migration/preview', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+
+      grant: (payload: {
+        packageId: string;
+        courseIds: string[];
+        matchMode: MigrationMatchMode;
+        studentIds?: string[];
+      }) =>
+        request<MigrationGrantResponse>('/api/admin/migration/grant', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+
+      logs: () =>
+        request<{ logs: StudentMigrationLogItem[] }>('/api/admin/migration/logs'),
+    },
+
+    getRegistrationReports: (filters?: {
+      search?: string;
+      packageId?: string;
+      courseId?: string;
+      paymentStatus?: string;
+      migrationStatus?: string;
+    }) => {
+      const search = new URLSearchParams();
+      if (filters?.search) search.set('search', filters.search);
+      if (filters?.packageId) search.set('packageId', filters.packageId);
+      if (filters?.courseId) search.set('courseId', filters.courseId);
+      if (filters?.paymentStatus) search.set('paymentStatus', filters.paymentStatus);
+      if (filters?.migrationStatus) search.set('migrationStatus', filters.migrationStatus);
+      const qs = search.toString();
+      return request<AdminRegistrationReportsResponse>(
+        `/api/admin/registration-reports${qs ? `?${qs}` : ''}`
+      );
+    },
+
+    grantManualCbtAccess: (payload: {
+      studentId: string;
+      courseId: string;
+      note?: string;
+    }) =>
+      request<{
+        studentId: string;
+        courseId: string;
+        courseCode: string;
+        courseTitle: string;
+        message: string;
+      }>('/api/admin/cbt-access/manual-grant', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
   },
 };

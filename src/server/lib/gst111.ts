@@ -658,6 +658,16 @@ export async function activateGst111Manual(params: {
 
     const registrationId = insertRegRes.rows[0].id;
 
+    await client.query(
+      `INSERT INTO student_cbt_access_grants (
+         student_id, course_id, access_source, legacy_registration_id,
+         status, granted_by_admin_id, grant_note, granted_at
+       )
+       VALUES ($1, $2, 'legacy_admin_manual', $3, 'active', $4, $5, NOW())
+       ON CONFLICT DO NOTHING`,
+      [student.id, gst111Course.id, registrationId, params.admin.id, trimmedNote]
+    );
+
     const historyRes = await client.query<{ id: string; created_at: Date }>(
       `INSERT INTO gst111_activation_history (
          student_id,
@@ -892,6 +902,18 @@ export async function deactivateGst111Manual(params: {
            updated_at = NOW()
        WHERE id = $1`,
       [activeReg.id, params.admin.id, trimmedReason]
+    );
+
+    await client.query(
+      `UPDATE student_cbt_access_grants
+       SET status = 'revoked',
+           revoked_at = NOW(),
+           updated_at = NOW()
+       WHERE student_id = $1
+         AND course_id = $2
+         AND status = 'active'
+         AND (legacy_registration_id = $3 OR access_source IN ('legacy_admin_manual', 'legacy_paystack'))`,
+      [student.id, gst111Course.id, activeReg.id]
     );
 
     const previousStatus =

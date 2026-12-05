@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getDb, getPool } from '../../db/index.js';
 import { courseRegistrations, courses, payments, users } from '../../db/schema.js';
 import { writeAuditLog } from '../lib/audit.js';
+import { checkDuplicatePackageOverlap } from '../lib/coursePackages.js';
 import { normalizeWhatsappGroupLink } from '../lib/notifications.js';
 import {
   isStudyMaterialReference,
@@ -23,11 +24,10 @@ import {
   PaystackNotConfiguredError,
 } from '../lib/paystack.js';
 import {
-  COURSE_VALUE_KOBO,
   COURSE_VALUE_NAIRA,
+  deriveDefaultCourseValueNaira,
   FEE_ABSORBER_LABEL,
   STANDARD_CURRENCY,
-  TOTAL_STUDENT_PAYABLE_KOBO,
   TOTAL_STUDENT_PAYABLE_NAIRA,
 } from '../lib/pricing.js';
 import { handleApiError, requireAuth } from '../middleware/auth.js';
@@ -279,6 +279,216 @@ router.post('/initialize', requireAuth, async (req, res) => {
   }
 });
 
+const initPackageSchema = z.object({
+  packageId: z.string().uuid('Valid packageId is required'),
+  whatsappNumber: z
+    .string('Please input your correct WhatsApp number.')
+    .transform(normalizeWhatsappNumber)
+    .refine((val) => WHATSAPP_NUMBER_REGEX.test(val), {
+      message:
+        'Please input your correct WhatsApp number (10 to 15 digits, e.g. 08012345678).',
+    }),
+});
+
+router.post('/initialize-package', requireAuth, async (req, res) => {
+  try {
+    const parsed = initPackageSchema.parse(req.body ?? {});
+    const db = getDb();
+    const pool = getPool();
+    const student = req.user!;
+
+    if (!isPaystackConfigured()) {
+      res.status(503).json({
+        error: 'Paystack payment gateway is not configured on the server.',
+        code: 'PAYSTACK_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const pkgRes = await pool.query<{
+      id: string;
+      name: string;
+      description: string;
+      price: string;
+      currency: string;
+      status: string;
+    }>(
+      `SELECT id, name, description, price::text AS price, currency, status
+       FROM registration_packages
+       WHERE id = $1 AND status = 'active'
+       LIMIT 1`,
+      [parsed.packageId]
+    );
+    const pkg = pkgRes.rows[0];
+    if (!pkg) {
+      res.status(404).json({
+        error: 'Selected registration package was not found or is currently inactive.',
+      });
+      return;
+    }
+
+    // Strict duplicate registration & overlapping CBT course check BEFORE creating Paystack transaction
+    const overlap = await checkDuplicatePackageOverlap(student.id, pkg.id, pool);
+    if (overlap.packageCourses.length === 0) {
+      res.status(400).json({
+        error: 'This registration package currently has no attached CBT courses.',
+      });
+      return;
+    }
+    if (overlap.alreadyRegisteredPackage) {
+      res.status(409).json({
+        error: `You already have an active registration for "${pkg.name}".`,
+        code: 'ALREADY_REGISTERED_PACKAGE',
+        overlappingCourses: overlap.overlappingCourses,
+      });
+      return;
+    }
+    if (overlap.overlappingCourses.length > 0) {
+      const overlapCodes = overlap.overlappingCourses.map((c) => c.code).join(', ');
+      res.status(409).json({
+        error: `Duplicate registration blocked: You already have active CBT access for ${overlapCodes} included in "${pkg.name}".`,
+        code: 'DUPLICATE_COURSE_IN_PACKAGE',
+        overlappingCourses: overlap.overlappingCourses,
+      });
+      return;
+    }
+
+    const packagePriceNaira = Number(pkg.price);
+    const packageValueNaira = deriveDefaultCourseValueNaira(packagePriceNaira);
+    const amountKobo = Math.round(packagePriceNaira * 100);
+    const packageValueKobo = Math.round(packageValueNaira * 100);
+
+    if (!Number.isFinite(amountKobo) || amountKobo < 10_000) {
+      res.status(400).json({
+        error: 'Configured package registration price is below the minimum Paystack checkout amount (₦100).',
+      });
+      return;
+    }
+
+    const reference = generatePaymentReference();
+    const currency = (pkg.currency || STANDARD_CURRENCY).toUpperCase();
+    const callbackUrl = resolveCallbackUrl(req);
+
+    await db
+      .update(users)
+      .set({
+        whatsappNumber: parsed.whatsappNumber,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, student.id));
+
+    const [pendingPayment] = await db
+      .insert(payments)
+      .values({
+        studentId: student.id,
+        courseId: null,
+        packageId: pkg.id,
+        paymentScope: 'package',
+        paymentReference: reference,
+        gateway: 'paystack',
+        whatsappNumber: parsed.whatsappNumber,
+        courseValue: packageValueNaira.toFixed(2),
+        totalAmountCharged: packagePriceNaira.toFixed(2),
+        amount: packagePriceNaira.toFixed(2),
+        currency,
+        reconciliationStatus: 'pending',
+        feeAbsorbedBy: FEE_ABSORBER_LABEL,
+        paymentStatus: 'pending',
+      })
+      .returning();
+
+    let paystackInit;
+    try {
+      paystackInit = await initializePaystackTransaction({
+        email: student.email,
+        amountKobo,
+        currency,
+        reference,
+        callbackUrl,
+        metadata: {
+          student_id: student.id,
+          student_name: student.fullName,
+          whatsapp_number: parsed.whatsappNumber,
+          payment_scope: 'package',
+          package_id: pkg.id,
+          package_name: pkg.name,
+          included_course_codes: overlap.packageCourses.map((c) => c.code),
+          course_value_kobo: packageValueKobo,
+          expected_amount_kobo: amountKobo,
+          expected_currency: currency,
+          fee_absorbed_by: FEE_ABSORBER_LABEL,
+        },
+      });
+    } catch (initErr) {
+      await db
+        .update(payments)
+        .set({
+          paymentStatus: 'failed',
+          reconciliationStatus: 'not_applicable',
+          gatewayResponse: {
+            initError: initErr instanceof Error ? initErr.message : 'Initialization failed',
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(payments.id, pendingPayment.id));
+      throw initErr;
+    }
+
+    await db
+      .update(payments)
+      .set({
+        authorizationUrl: paystackInit.authorization_url,
+        updatedAt: new Date(),
+      })
+      .where(eq(payments.id, pendingPayment.id));
+
+    await writeAuditLog({
+      actorUserId: student.id,
+      action: 'payment.initialize_package',
+      entityType: 'payment',
+      entityId: pendingPayment.id,
+      metadata: {
+        reference,
+        packageId: pkg.id,
+        packageName: pkg.name,
+        whatsappNumber: parsed.whatsappNumber,
+        courseValue: packageValueNaira,
+        totalAmountCharged: packagePriceNaira,
+        feeAbsorbedBy: FEE_ABSORBER_LABEL,
+        currency,
+      },
+      ipAddress: req.ip,
+    });
+
+    res.status(201).json({
+      paymentId: pendingPayment.id,
+      reference,
+      authorizationUrl: paystackInit.authorization_url,
+      accessCode: paystackInit.access_code,
+      courseValue: packageValueNaira,
+      amount: packagePriceNaira,
+      feeAbsorbedBy: FEE_ABSORBER_LABEL,
+      currency,
+      package: {
+        id: pkg.id,
+        name: pkg.name,
+        courseCount: overlap.packageCourses.length,
+        courses: overlap.packageCourses,
+      },
+    });
+  } catch (err) {
+    if (err instanceof PaystackNotConfiguredError) {
+      res.status(503).json({ error: err.message, code: 'PAYSTACK_NOT_CONFIGURED' });
+      return;
+    }
+    if (err instanceof PaystackGatewayError) {
+      res.status(err.statusCode).json({ error: err.message, code: 'PAYSTACK_GATEWAY_ERROR' });
+      return;
+    }
+    handleApiError(res, err, 'initializing Paystack package payment');
+  }
+});
+
 async function handleVerifyRequest(
   req: Request,
   reference: string,
@@ -398,10 +608,13 @@ router.get('/my', requireAuth, async (req, res) => {
     const pool = getPool();
     const resDb = await pool.query<{
       id: string;
-      courseId: string;
+      paymentScope: 'course' | 'package';
+      courseId: string | null;
+      packageId: string | null;
+      packageName: string | null;
       courseCode: string;
       courseTitle: string;
-      courseLevel: string;
+      courseLevel: string | null;
       paymentReference: string;
       gateway: string;
       whatsappNumber: string | null;
@@ -427,13 +640,16 @@ router.get('/my', requireAuth, async (req, res) => {
     }>(
       `SELECT DISTINCT ON (p.id, p.created_at)
          p.id,
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN 'package' ELSE 'course' END AS "paymentScope",
          p.course_id AS "courseId",
-         c.code AS "courseCode",
-         c.title AS "courseTitle",
+         p.package_id AS "packageId",
+         rp.name AS "packageName",
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN 'PACKAGE' ELSE COALESCE(c.code, 'COURSE') END AS "courseCode",
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN COALESCE(rp.name, 'Registration Package') ELSE COALESCE(c.title, 'Course Registration') END AS "courseTitle",
          c.level AS "courseLevel",
          p.payment_reference AS "paymentReference",
          p.gateway,
-         COALESCE(cr.whatsapp_number, p.whatsapp_number) AS "whatsappNumber",
+         COALESCE(spr.whatsapp_number, cr.whatsapp_number, p.whatsapp_number) AS "whatsappNumber",
          p.course_value::text AS "courseValue",
          p.total_amount_charged::text AS "totalAmountCharged",
          p.amount::text AS amount,
@@ -450,15 +666,18 @@ router.get('/my', requireAuth, async (req, res) => {
          p.gateway_transaction_id AS "gatewayTransactionId",
          p.paid_at AS "paidAt",
          p.created_at AS "createdAt",
-         cr.registration_status AS "registrationStatus",
-         cr.registered_at AS "registeredAt",
-         c.whatsapp_group_link AS "whatsappGroupLink"
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN spr.status ELSE cr.registration_status END AS "registrationStatus",
+         COALESCE(spr.registered_at, cr.registered_at) AS "registeredAt",
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN rp.tutorial_group_link ELSE c.whatsapp_group_link END AS "whatsappGroupLink"
        FROM payments p
-       INNER JOIN courses c ON c.id = p.course_id
+       LEFT JOIN courses c ON c.id = p.course_id
+       LEFT JOIN registration_packages rp ON rp.id = p.package_id
        LEFT JOIN course_registrations cr
-         ON (cr.payment_id = p.id OR (cr.student_id = p.student_id AND cr.course_id = p.course_id AND cr.registration_status = 'active'))
+         ON (cr.payment_id = p.id OR (p.course_id IS NOT NULL AND cr.student_id = p.student_id AND cr.course_id = p.course_id AND cr.registration_status = 'active'))
+       LEFT JOIN student_package_registrations spr
+         ON (spr.payment_id = p.id OR (p.package_id IS NOT NULL AND spr.student_id = p.student_id AND spr.package_id = p.package_id AND spr.status = 'active'))
        WHERE p.student_id = $1
-       ORDER BY p.created_at DESC, p.id, (cr.registration_status = 'active') DESC NULLS LAST
+       ORDER BY p.created_at DESC, p.id, (COALESCE(spr.status, cr.registration_status) = 'active') DESC NULLS LAST
        LIMIT 100`,
       [req.user!.id]
     );
@@ -469,6 +688,7 @@ router.get('/my', requireAuth, async (req, res) => {
           r.paymentStatus === 'successful' && r.registrationStatus === 'active';
         return {
           ...r,
+          courseId: r.courseId || r.packageId || '',
           courseValue: Number(r.courseValue),
           totalAmountCharged: Number(r.totalAmountCharged),
           amount: Number(r.amount),

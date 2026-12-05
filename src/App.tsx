@@ -93,6 +93,11 @@ const MyRegisteredCoursesView = lazyWithRetry(() =>
     default: m.MyRegisteredCoursesView,
   }))
 );
+const MyRegistrationsView = lazyWithRetry(() =>
+  import('./components/cbt/MyRegistrationsView').then((m) => ({
+    default: m.MyRegistrationsView,
+  }))
+);
 const NotificationsView = lazyWithRetry(() =>
   import('./components/cbt/NotificationsView').then((m) => ({ default: m.NotificationsView }))
 );
@@ -549,12 +554,20 @@ export default function App() {
       activeTab === 'reward-challenge' ||
       activeTab === 'catalogue' ||
       activeTab === 'my-courses' ||
+      activeTab === 'my-registrations' ||
+      activeTab === 'tutorial-groups' ||
       activeTab === 'materials' ||
       activeTab === 'material-purchases' ||
       activeTab === 'practice'
     ) {
       void loadWorkspaceData(user);
-      if (activeTab === 'my-courses' || activeTab === 'materials' || activeTab === 'material-purchases') {
+      if (
+        activeTab === 'my-courses' ||
+        activeTab === 'my-registrations' ||
+        activeTab === 'tutorial-groups' ||
+        activeTab === 'materials' ||
+        activeTab === 'material-purchases'
+      ) {
         setMyCoursesRefreshKey((k) => k + 1);
       }
     }
@@ -1146,7 +1159,8 @@ export default function App() {
                 onStartExam={handleStartExam}
                 onRequireRegistration={handleRequireRegistration}
                 onNavigateCourseRegistration={() => setActiveTab('catalogue')}
-                onNavigateMyCourses={() => setActiveTab('my-courses')}
+                onNavigateMyCourses={() => setActiveTab('practice')}
+                onNavigateMyRegistrations={() => setActiveTab('my-registrations')}
                 onNavigateVerifyPayment={() => setActiveTab('payment-verification')}
                 onNavigatePaymentHistory={() => setActiveTab('payment-history')}
                 onNavigateViewResults={() => setActiveTab('results')}
@@ -1184,6 +1198,8 @@ export default function App() {
                     courses={courses}
                     onRefreshCatalog={() => loadWorkspaceData(user)}
                     onStartCourseExam={handleStartCourseExamQuick}
+                    onOpenMyCbtCourses={() => setActiveTab('practice')}
+                    onOpenMyRegistrations={() => setActiveTab('my-registrations')}
                     onOpenVerifyPayment={(ref) => {
                       if (ref) setPendingVerifyRef(ref);
                       setActiveTab('payment-verification');
@@ -1205,6 +1221,16 @@ export default function App() {
                   />
                 )}
 
+                {(activeTab === 'my-registrations' || activeTab === 'tutorial-groups') && (
+                  <MyRegistrationsView
+                    initialSection={activeTab === 'tutorial-groups' ? 'groups' : 'registrations'}
+                    refreshTrigger={myCoursesRefreshKey}
+                    onBrowsePackages={() => setActiveTab('catalogue')}
+                    onOpenCbtCourses={() => setActiveTab('practice')}
+                    onStartExamForCourse={handleStartCourseExamQuick}
+                  />
+                )}
+
                 {activeTab === 'payment-verification' && (
                   <PaymentVerificationView
                     initialReference={pendingVerifyRef}
@@ -1214,6 +1240,7 @@ export default function App() {
                       setMyCoursesRefreshKey((k) => k + 1);
                     }}
                     onStartCourseExam={handleStartCourseExamQuick}
+                    onOpenMyCbtCourses={() => setActiveTab('practice')}
                     onOpenPaymentHistory={() => setActiveTab('payment-history')}
                     onOpenCourseRegistration={() => setActiveTab('catalogue')}
                   />
@@ -1303,6 +1330,7 @@ export default function App() {
                     defaultDifficulty={user.preferences.defaultDifficulty}
                     onStartExam={handleStartExam}
                     onRequireRegistration={handleRequireRegistration}
+                    onOpenCourseRegistration={() => setActiveTab('catalogue')}
                     startingExam={startingExam}
                   />
                 )}
@@ -1414,10 +1442,12 @@ export default function App() {
           error={paymentVerifyError}
           onRetryVerify={(ref) => void verifyPaystackReturnReference(ref, user)}
           onGoToMyCourses={() => {
+            const isPkg =
+              paymentOutcome?.paymentType === 'package' || Boolean(paymentOutcome?.package);
             setPaymentOutcome(null);
             setPaymentVerifyError(null);
             setVerifyingRef(null);
-            setActiveTab('my-courses');
+            setActiveTab(isPkg ? 'my-registrations' : 'my-courses');
           }}
           onGoToMaterials={() => {
             if (paymentOutcome?.material?.courseId) {

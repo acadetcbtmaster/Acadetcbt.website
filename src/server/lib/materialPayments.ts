@@ -165,6 +165,12 @@ export async function isStudentRegisteredForCourse(
            AND UPPER(REGEXP_REPLACE(c.code, '\\s+', '', 'g')) = 'GST111'
          )
        )
+     UNION ALL
+     SELECT g.id
+     FROM student_cbt_access_grants g
+     WHERE g.student_id = $1
+       AND g.course_id = $2
+       AND g.status = 'active'
      LIMIT 1`,
     [studentId, courseId]
   );
@@ -189,7 +195,12 @@ export async function getStudentRegisteredCourseIds(
            cr.activation_source = 'admin_manual'
            AND UPPER(REGEXP_REPLACE(c.code, '\\s+', '', 'g')) = 'GST111'
          )
-       )`,
+       )
+     UNION
+     SELECT g.course_id
+     FROM student_cbt_access_grants g
+     WHERE g.student_id = $1
+       AND g.status = 'active'`,
     [studentId]
   );
   return new Set(res.rows.map((r) => r.course_id));

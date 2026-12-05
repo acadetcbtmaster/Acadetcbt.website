@@ -43,6 +43,7 @@ import {
   sendAdminTestEmail,
   verifyEmailServiceConnection,
 } from '../lib/email.js';
+import { getStudentCbtAccessMap } from '../lib/coursePackages.js';
 import {
   activateGst111Manual,
   deactivateGst111Manual,
@@ -751,23 +752,34 @@ router.delete('/courses/:id', async (req, res) => {
     const pool = getPool();
     const courseId = courseIdParsed.data;
 
-    // Safe delete check: do not delete if payments, registrations, or exam sessions depend on it
+    // Safe delete check: do not delete if payments, registrations, packages, access grants, or exam sessions depend on it
     const depRes = await pool.query<{
       payCount: number;
       regCount: number;
       sessCount: number;
+      pkgCount: number;
+      grantCount: number;
     }>(
       `SELECT
          (SELECT COUNT(*)::int FROM payments WHERE course_id = $1) AS "payCount",
          (SELECT COUNT(*)::int FROM course_registrations WHERE course_id = $1) AS "regCount",
-         (SELECT COUNT(*)::int FROM exam_sessions WHERE course_id = $1) AS "sessCount"`,
+         (SELECT COUNT(*)::int FROM exam_sessions WHERE course_id = $1) AS "sessCount",
+         (SELECT COUNT(*)::int FROM registration_package_courses WHERE course_id = $1) AS "pkgCount",
+         (SELECT COUNT(*)::int FROM student_cbt_access_grants WHERE course_id = $1) AS "grantCount"`,
       [courseId]
     );
     const deps = depRes.rows[0];
-    if (deps && (deps.payCount > 0 || deps.regCount > 0 || deps.sessCount > 0)) {
+    if (
+      deps &&
+      (deps.payCount > 0 ||
+        deps.regCount > 0 ||
+        deps.sessCount > 0 ||
+        deps.pkgCount > 0 ||
+        deps.grantCount > 0)
+    ) {
       res.status(409).json({
         error:
-          'Cannot delete a course that has existing payment records, registrations, or exam attempts. Unpublish or archive it instead.',
+          'Cannot delete a course that has existing payment records, registrations, package links, CBT grants, or exam attempts. Unpublish or archive it instead.',
       });
       return;
     }
@@ -3110,7 +3122,10 @@ router.get('/payments', async (req, res) => {
       studentName: string;
       studentEmail: string;
       whatsappNumber: string | null;
+      paymentScope: 'course' | 'package';
       courseId: string;
+      packageId: string | null;
+      packageName: string | null;
       courseCode: string;
       courseTitle: string;
       paymentReference: string;
@@ -3134,15 +3149,18 @@ router.get('/payments', async (req, res) => {
       registrationId: string | null;
       registrationStatus: string | null;
     }>(
-      `SELECT
+      `SELECT DISTINCT ON (p.id, p.created_at)
          p.id,
          COALESCE(u.id::text, p.deleted_student_ref, 'deleted-user') AS "studentId",
          COALESCE(u.full_name, 'Deleted Student (' || COALESCE(p.deleted_student_ref, 'Anonymized') || ')') AS "studentName",
          COALESCE(u.email, 'anonymized@deleted.local') AS "studentEmail",
          COALESCE(p.whatsapp_number, u.whatsapp_number) AS "whatsappNumber",
-         c.id AS "courseId",
-         c.code AS "courseCode",
-         c.title AS "courseTitle",
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN 'package' ELSE 'course' END AS "paymentScope",
+         COALESCE(c.id::text, rp.id::text, '') AS "courseId",
+         rp.id AS "packageId",
+         rp.name AS "packageName",
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN 'PACKAGE' ELSE COALESCE(c.code, 'COURSE') END AS "courseCode",
+         CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN COALESCE(rp.name, 'Registration Package') ELSE COALESCE(c.title, 'Course Registration') END AS "courseTitle",
          p.payment_reference AS "paymentReference",
          p.gateway,
          p.course_value::text AS "courseValue",
@@ -3161,14 +3179,16 @@ router.get('/payments', async (req, res) => {
          p.gateway_response AS "gatewayResponse",
          p.paid_at AS "paidAt",
          p.created_at AS "createdAt",
-         cr.id AS "registrationId",
-         cr.registration_status AS "registrationStatus"
+         COALESCE(spr.id, cr.id) AS "registrationId",
+         COALESCE(spr.status, cr.registration_status) AS "registrationStatus"
        FROM payments p
        LEFT JOIN users u ON u.id = p.student_id
-       INNER JOIN courses c ON c.id = p.course_id
+       LEFT JOIN courses c ON c.id = p.course_id
+       LEFT JOIN registration_packages rp ON rp.id = p.package_id
        LEFT JOIN course_registrations cr ON cr.payment_id = p.id
+       LEFT JOIN student_package_registrations spr ON spr.payment_id = p.id
        ${whereSql}
-       ORDER BY p.created_at DESC
+       ORDER BY p.created_at DESC, p.id
        LIMIT 500`,
       values
     );
@@ -3487,59 +3507,69 @@ router.get('/users/:id/profile', async (req, res) => {
       [studentId]
     );
 
-    const paymentsRes = await pool.query<{
-      id: string;
-      courseId: string;
-      courseCode: string;
-      courseTitle: string;
-      paymentReference: string;
-      gateway: string;
-      whatsappNumber: string | null;
-      courseValue: string;
-      totalAmountCharged: string;
-      amount: string;
-      currency: string;
-      gatewayFee: string | null;
-      gatewayFeeSource: string | null;
-      netSettlementAmount: string | null;
-      settlementVariance: string | null;
-      reconciliationStatus: string;
-      feeAbsorbedBy: string;
-      paymentChannel: string | null;
-      paymentStatus: string;
-      gatewayTransactionId: string | null;
-      paidAt: Date | null;
-      createdAt: Date;
-    }>(
-      `SELECT
-         p.id,
-         p.course_id AS "courseId",
-         c.code AS "courseCode",
-         c.title AS "courseTitle",
-         p.payment_reference AS "paymentReference",
-         p.gateway,
-         p.whatsapp_number AS "whatsappNumber",
-         p.course_value::text AS "courseValue",
-         p.total_amount_charged::text AS "totalAmountCharged",
-         p.amount::text AS "amount",
-         p.currency,
-         p.gateway_fee::text AS "gatewayFee",
-         p.gateway_fee_source AS "gatewayFeeSource",
-         p.net_settlement_amount::text AS "netSettlementAmount",
-         p.settlement_variance::text AS "settlementVariance",
-         p.reconciliation_status AS "reconciliationStatus",
-         p.fee_absorbed_by AS "feeAbsorbedBy",
-         p.payment_channel AS "paymentChannel",
-         p.payment_status AS "paymentStatus",
-         p.gateway_transaction_id AS "gatewayTransactionId",
-         p.paid_at AS "paidAt",
-         p.created_at AS "createdAt"
-       FROM payments p
-       INNER JOIN courses c ON c.id = p.course_id
-       WHERE p.student_id = $1
-       ORDER BY p.created_at DESC`,
-      [studentId]
-    );
+    const [paymentsRes, accessMap] = await Promise.all([
+      pool.query<{
+        id: string;
+        paymentScope: 'course' | 'package';
+        courseId: string;
+        packageId: string | null;
+        packageName: string | null;
+        courseCode: string;
+        courseTitle: string;
+        paymentReference: string;
+        gateway: string;
+        whatsappNumber: string | null;
+        courseValue: string;
+        totalAmountCharged: string;
+        amount: string;
+        currency: string;
+        gatewayFee: string | null;
+        gatewayFeeSource: string | null;
+        netSettlementAmount: string | null;
+        settlementVariance: string | null;
+        reconciliationStatus: string;
+        feeAbsorbedBy: string;
+        paymentChannel: string | null;
+        paymentStatus: string;
+        gatewayTransactionId: string | null;
+        paidAt: Date | null;
+        createdAt: Date;
+      }>(
+        `SELECT
+           p.id,
+           CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN 'package' ELSE 'course' END AS "paymentScope",
+           COALESCE(p.course_id::text, p.package_id::text, '') AS "courseId",
+           p.package_id AS "packageId",
+           rp.name AS "packageName",
+           CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN 'PACKAGE' ELSE COALESCE(c.code, 'COURSE') END AS "courseCode",
+           CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN COALESCE(rp.name, 'Registration Package') ELSE COALESCE(c.title, 'Course Registration') END AS "courseTitle",
+           p.payment_reference AS "paymentReference",
+           p.gateway,
+           p.whatsapp_number AS "whatsappNumber",
+           p.course_value::text AS "courseValue",
+           p.total_amount_charged::text AS "totalAmountCharged",
+           p.amount::text AS "amount",
+           p.currency,
+           p.gateway_fee::text AS "gatewayFee",
+           p.gateway_fee_source AS "gatewayFeeSource",
+           p.net_settlement_amount::text AS "netSettlementAmount",
+           p.settlement_variance::text AS "settlementVariance",
+           p.reconciliation_status AS "reconciliationStatus",
+           p.fee_absorbed_by AS "feeAbsorbedBy",
+           p.payment_channel AS "paymentChannel",
+           p.payment_status AS "paymentStatus",
+           p.gateway_transaction_id AS "gatewayTransactionId",
+           p.paid_at AS "paidAt",
+           p.created_at AS "createdAt"
+         FROM payments p
+         LEFT JOIN courses c ON c.id = p.course_id
+         LEFT JOIN registration_packages rp ON rp.id = p.package_id
+         WHERE p.student_id = $1
+         ORDER BY p.created_at DESC`,
+        [studentId]
+      ),
+      getStudentCbtAccessMap(studentId, pool),
+    ]);
 
     const examHistoryRes = await pool.query<{
       id: string;
@@ -3583,6 +3613,13 @@ router.get('/users/:id/profile', async (req, res) => {
       const isGst111Manual =
         r.activationSource === 'admin_manual' &&
         r.code.replace(/\s+/g, '').toUpperCase() === 'GST111';
+      const centralGrant = accessMap.get(r.courseId);
+      const isLegacyRegistered =
+        r.registrationStatus === 'active' &&
+        (isGst111Manual ||
+          r.paymentStatus === 'successful' ||
+          (r.paymentId === null && Boolean(r.preservedPaymentRef)));
+      const isRegistered = isLegacyRegistered || Boolean(centralGrant);
       return {
         courseId: r.courseId,
         code: r.code,
@@ -3591,21 +3628,27 @@ router.get('/users/:id/profile', async (req, res) => {
         courseValue: Number(r.courseValue ?? COURSE_VALUE_NAIRA),
         registrationFee: Number(r.registrationFee ?? TOTAL_STUDENT_PAYABLE_NAIRA),
         currency: r.currency || STANDARD_CURRENCY,
-        isRegistered:
-          r.registrationStatus === 'active' &&
-          (isGst111Manual ||
-            r.paymentStatus === 'successful' ||
-            (r.paymentId === null && Boolean(r.preservedPaymentRef))),
-        activationSource:
-          r.registrationStatus === 'active'
-            ? r.activationSource === 'admin_manual'
+        isRegistered,
+        activationSource: isLegacyRegistered
+          ? r.activationSource === 'admin_manual'
+            ? 'admin_manual'
+            : 'paystack'
+          : centralGrant
+            ? centralGrant.accessSource === 'legacy_admin_manual' ||
+              centralGrant.accessSource === 'manual_admin_grant'
               ? 'admin_manual'
               : 'paystack'
             : null,
-        registeredAt: r.registeredAt,
+        registeredAt: r.registeredAt ?? centralGrant?.grantedAt ?? null,
         whatsappNumber: r.whatsappNumber,
-        paymentStatus: r.paymentStatus,
-        paymentReference: r.paymentReference,
+        paymentStatus: r.paymentStatus ?? (centralGrant ? 'successful' : null),
+        paymentReference:
+          r.paymentReference ??
+          (centralGrant
+            ? centralGrant.accessSource === 'historical_migration'
+              ? 'PREVIOUSLY-PAID-MIGRATED'
+              : centralGrant.packageName || 'PACKAGE-UNLOCKED'
+            : null),
         amountPaid: r.amountPaid !== null ? Number(r.amountPaid) : null,
       };
     });
@@ -4410,6 +4453,18 @@ router.post('/payments/reset-test', requireRole('super_admin'), async (req, res)
         );
 
         await client.query(
+          `UPDATE student_package_registrations
+           SET payment_id = NULL, updated_at = NOW()
+           WHERE payment_id = ANY($1::uuid[])`,
+          [targetIds]
+        );
+        await client.query(
+          `UPDATE student_cbt_access_grants
+           SET payment_id = NULL, updated_at = NOW()
+           WHERE payment_id = ANY($1::uuid[])`,
+          [targetIds]
+        );
+        await client.query(
           `UPDATE notifications SET payment_id = NULL WHERE payment_id = ANY($1::uuid[])`,
           [targetIds]
         );
@@ -4507,6 +4562,8 @@ router.post('/payments/reset-all', requireRole('super_admin'), async (req, res) 
       );
       preservedRegistrationsCount = preserveRes.rowCount ?? 0;
 
+      await client.query(`UPDATE student_package_registrations SET payment_id = NULL, updated_at = NOW() WHERE payment_id IS NOT NULL`);
+      await client.query(`UPDATE student_cbt_access_grants SET payment_id = NULL, updated_at = NOW() WHERE payment_id IS NOT NULL`);
       await client.query(`UPDATE notifications SET payment_id = NULL WHERE payment_id IS NOT NULL`);
       await client.query(`DELETE FROM payment_webhook_events`);
       const delRes = await client.query(`DELETE FROM payments`);
@@ -4973,8 +5030,8 @@ router.get('/verification-logs', async (req, res) => {
            u.email AS "studentEmail",
            pvl.payment_id AS "paymentId",
            pvl.course_id AS "courseId",
-           c.code AS "courseCode",
-           c.title AS "courseTitle",
+           CASE WHEN pvl.package_id IS NOT NULL THEN 'PACKAGE' ELSE c.code END AS "courseCode",
+           CASE WHEN pvl.package_id IS NOT NULL THEN rp.name ELSE c.title END AS "courseTitle",
            pvl.payment_reference AS "paymentReference",
            pvl.verification_source AS "verificationSource",
            pvl.verification_result AS "verificationResult",
@@ -4995,6 +5052,7 @@ router.get('/verification-logs', async (req, res) => {
          FROM payment_verification_logs pvl
          LEFT JOIN users u ON u.id = pvl.student_id
          LEFT JOIN courses c ON c.id = pvl.course_id
+         LEFT JOIN registration_packages rp ON rp.id = pvl.package_id
          LEFT JOIN users ru ON ru.id = pvl.resolved_by
          ${whereSql}
          ORDER BY pvl.created_at DESC

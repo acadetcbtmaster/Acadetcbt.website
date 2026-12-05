@@ -144,6 +144,7 @@ router.post('/paystack', async (req, res) => {
         studentId: outcome.payment?.studentId || null,
         paymentId: outcome.payment?.id || null,
         courseId: outcome.payment?.courseId || null,
+        packageId: outcome.payment?.packageId || null,
         paymentReference: reference,
         verificationSource: 'webhook',
         verificationResult:
@@ -183,6 +184,18 @@ router.post('/paystack', async (req, res) => {
             `UPDATE course_registrations
              SET registration_status = 'revoked', updated_at = NOW()
              WHERE payment_id = $1 AND registration_status = 'active'`,
+            [payRes.rows[0].id]
+          );
+          await client.query(
+            `UPDATE student_package_registrations
+             SET status = 'revoked', updated_at = NOW()
+             WHERE payment_id = $1 AND status = 'active'`,
+            [payRes.rows[0].id]
+          );
+          await client.query(
+            `UPDATE student_cbt_access_grants
+             SET status = 'revoked', updated_at = NOW()
+             WHERE payment_id = $1 AND status = 'active'`,
             [payRes.rows[0].id]
           );
         } else {

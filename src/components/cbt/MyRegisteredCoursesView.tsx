@@ -131,6 +131,7 @@ export const MyRegisteredCoursesView: React.FC<MyRegisteredCoursesViewProps> = (
                 const isGst111 =
                   item.code.replace(/\s+/g, '').toUpperCase() === 'GST111';
                 const isAdminActivated = item.activationSource === 'admin_manual';
+                const isMigrated = item.accessSource === 'historical_migration';
 
                 return (
                 <div
@@ -142,16 +143,21 @@ export const MyRegisteredCoursesView: React.FC<MyRegisteredCoursesViewProps> = (
                       <span className="font-extrabold text-[#0b337a] dark:text-blue-300">
                         {item.code} · {item.level}
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
                         {isAdminActivated && (
                           <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 border border-[#c6daf7] dark:border-blue-800 text-[#0b337a] dark:text-blue-300 text-[10px] font-extrabold">
                             Admin Activated
                           </span>
                         )}
+                        {isMigrated && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold">
+                            Previously Paid
+                          </span>
+                        )}
                         <span className="inline-flex items-center gap-1 font-extrabold text-emerald-700 dark:text-emerald-400">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>
-                            {isGst111 ? 'GST 111 – Subscription Active' : 'Registered ✓'}
+                            {isGst111 ? 'GST 111 – Subscription Active' : 'Unlocked ✓'}
                           </span>
                         </span>
                       </div>
@@ -161,21 +167,31 @@ export const MyRegisteredCoursesView: React.FC<MyRegisteredCoursesViewProps> = (
                       {item.title}
                     </h3>
 
+                    {item.packageName && (
+                      <div className="text-[11px] font-bold text-[#0b337a] dark:text-blue-300">
+                        Package: {item.packageName}
+                      </div>
+                    )}
+
                     <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1 pt-1">
                       <div className="flex items-center justify-between">
                         <span>Payment Status:</span>
                         <span className="font-extrabold text-emerald-700 dark:text-emerald-400 capitalize tabular-nums">
                           {isAdminActivated
                             ? 'Successful (Admin Activated)'
-                            : `${item.paymentStatus} (${formatCurrency(item.amountPaid, item.currency)})`}
+                            : isMigrated
+                              ? 'Previously Paid – Access Activated'
+                              : `${item.paymentStatus} (${formatCurrency(item.amountPaid, item.currency)})`}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span>{isAdminActivated ? 'Authorization:' : 'Course Value:'}</span>
+                        <span>{isAdminActivated ? 'Authorization:' : isMigrated ? 'Access Source:' : 'Amount Paid:'}</span>
                         <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                           {isAdminActivated
                             ? 'Admin Activated'
-                            : `${formatCurrency(item.courseValue ?? 2300, item.currency)} (Fees absorbed)`}
+                            : isMigrated
+                              ? 'Migrated Account'
+                              : `${formatCurrency(item.amountPaid, item.currency)} (Fees absorbed)`}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">

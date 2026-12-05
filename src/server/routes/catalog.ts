@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
-import { getDb } from '../../db/index.js';
+import { getDb, getPool } from '../../db/index.js';
 import {
   announcements,
   courseRegistrations,
@@ -9,6 +9,12 @@ import {
   payments,
   subjects,
 } from '../../db/schema.js';
+import {
+  getStudentCbtAccessMap,
+  listPublishedPackagesForStudent,
+  listStudentRegistrationsAndGroups,
+} from '../lib/coursePackages.js';
+import { normalizeWhatsappGroupLink } from '../lib/notifications.js';
 import {
   handleApiError,
   optionalAuth,
@@ -58,10 +64,12 @@ router.get('/courses', requireDb, optionalAuth, async (req, res) => {
     const activeRegMap = new Map<
       string,
       {
-        registrationId: string;
-        registeredAt: Date;
+        registrationId: string | null;
+        registeredAt: Date | null;
         paymentReference: string;
         activationSource: 'paystack' | 'admin_manual';
+        accessSource: string;
+        packageName: string | null;
       }
     >();
     const latestPaymentMap = new Map<
@@ -70,34 +78,47 @@ router.get('/courses', requireDb, optionalAuth, async (req, res) => {
     >();
 
     if (studentId) {
-      const regRows = await db
-        .select({
-          id: courseRegistrations.id,
-          courseId: courseRegistrations.courseId,
-          registeredAt: courseRegistrations.registeredAt,
-          activationSource: courseRegistrations.activationSource,
-          paymentReference: sql<string>`CASE WHEN ${courseRegistrations.activationSource} = 'admin_manual' AND ${courseRegistrations.paymentId} IS NULL THEN 'ADMIN-ACTIVATED' ELSE COALESCE(${payments.paymentReference}, ${courseRegistrations.preservedPaymentRef}, 'PRESERVED-REG') END`,
-        })
-        .from(courseRegistrations)
-        .innerJoin(courses, eq(courseRegistrations.courseId, courses.id))
-        .leftJoin(payments, eq(courseRegistrations.paymentId, payments.id))
-        .where(
-          and(
-            eq(courseRegistrations.studentId, studentId),
-            eq(courseRegistrations.registrationStatus, 'active'),
-            or(
-              eq(payments.paymentStatus, 'successful'),
-              and(
-                isNull(courseRegistrations.paymentId),
-                isNotNull(courseRegistrations.preservedPaymentRef)
-              ),
-              and(
-                eq(courseRegistrations.activationSource, 'admin_manual'),
-                sql`UPPER(REGEXP_REPLACE(${courses.code}, '\\s+', '', 'g')) = 'GST111'`
+      const [regRows, accessMap, payRows] = await Promise.all([
+        db
+          .select({
+            id: courseRegistrations.id,
+            courseId: courseRegistrations.courseId,
+            registeredAt: courseRegistrations.registeredAt,
+            activationSource: courseRegistrations.activationSource,
+            paymentReference: sql<string>`CASE WHEN ${courseRegistrations.activationSource} = 'admin_manual' AND ${courseRegistrations.paymentId} IS NULL THEN 'ADMIN-ACTIVATED' ELSE COALESCE(${payments.paymentReference}, ${courseRegistrations.preservedPaymentRef}, 'PRESERVED-REG') END`,
+          })
+          .from(courseRegistrations)
+          .innerJoin(courses, eq(courseRegistrations.courseId, courses.id))
+          .leftJoin(payments, eq(courseRegistrations.paymentId, payments.id))
+          .where(
+            and(
+              eq(courseRegistrations.studentId, studentId),
+              eq(courseRegistrations.registrationStatus, 'active'),
+              or(
+                eq(payments.paymentStatus, 'successful'),
+                and(
+                  isNull(courseRegistrations.paymentId),
+                  isNotNull(courseRegistrations.preservedPaymentRef)
+                ),
+                and(
+                  eq(courseRegistrations.activationSource, 'admin_manual'),
+                  sql`UPPER(REGEXP_REPLACE(${courses.code}, '\\s+', '', 'g')) = 'GST111'`
+                )
               )
             )
-          )
-        );
+          ),
+        getStudentCbtAccessMap(studentId),
+        db
+          .select({
+            courseId: payments.courseId,
+            paymentStatus: payments.paymentStatus,
+            paymentReference: payments.paymentReference,
+            createdAt: payments.createdAt,
+          })
+          .from(payments)
+          .where(eq(payments.studentId, studentId))
+          .orderBy(desc(payments.createdAt)),
+      ]);
 
       for (const r of regRows) {
         activeRegMap.set(r.courseId, {
@@ -105,24 +126,46 @@ router.get('/courses', requireDb, optionalAuth, async (req, res) => {
           registeredAt: r.registeredAt,
           activationSource:
             r.activationSource === 'admin_manual' ? 'admin_manual' : 'paystack',
+          accessSource: r.activationSource === 'admin_manual' ? 'legacy_admin_manual' : 'legacy_paystack',
+          packageName: null,
           paymentReference: r.paymentReference,
         });
       }
 
-      const payRows = await db
-        .select({
-          courseId: payments.courseId,
-          paymentStatus: payments.paymentStatus,
-          paymentReference: payments.paymentReference,
-          createdAt: payments.createdAt,
-        })
-        .from(payments)
-        .where(eq(payments.studentId, studentId))
-        .orderBy(desc(payments.createdAt));
+      for (const [cid, grant] of accessMap.entries()) {
+        if (!activeRegMap.has(cid)) {
+          activeRegMap.set(cid, {
+            registrationId: null,
+            registeredAt: grant.grantedAt,
+            activationSource:
+              grant.accessSource === 'legacy_admin_manual' || grant.accessSource === 'manual_admin_grant'
+                ? 'admin_manual'
+                : 'paystack',
+            accessSource: grant.accessSource,
+            packageName: grant.packageName,
+            paymentReference:
+              grant.accessSource === 'historical_migration'
+                ? 'PREVIOUSLY-PAID-MIGRATED'
+                : grant.accessSource === 'manual_admin_grant'
+                  ? 'ADMIN-GRANTED'
+                  : 'PACKAGE-UNLOCKED',
+          });
+        } else {
+          const cur = activeRegMap.get(cid)!;
+          if (grant.packageName && !cur.packageName) {
+            cur.packageName = grant.packageName;
+            cur.accessSource = grant.accessSource;
+          }
+        }
+      }
 
       for (const p of payRows) {
-        if (!latestPaymentMap.has(p.courseId)) {
-          latestPaymentMap.set(p.courseId, p);
+        if (p.courseId && !latestPaymentMap.has(p.courseId)) {
+          latestPaymentMap.set(p.courseId, {
+            paymentStatus: p.paymentStatus,
+            paymentReference: p.paymentReference,
+            createdAt: p.createdAt,
+          });
         }
       }
     }
@@ -153,6 +196,8 @@ router.get('/courses', requireDb, optionalAuth, async (req, res) => {
         registrationFee: Number(c.registrationFee ?? 2350),
         isRegistered: Boolean(activeReg),
         activationSource: activeReg ? activeReg.activationSource : null,
+        accessSource: activeReg ? activeReg.accessSource : null,
+        packageName: activeReg ? activeReg.packageName : null,
         registrationState,
         registeredAt: activeReg?.registeredAt ?? null,
         latestPaymentStatus: effectivePaymentStatus,
@@ -233,17 +278,157 @@ router.get('/my-courses', requireAuth, async (req, res) => {
       )
       .orderBy(desc(courseRegistrations.registeredAt));
 
-    res.json({
-      registeredCourses: rows.map((r) => ({
+    const pool = getPool();
+    const grantRowsRes = await pool.query<{
+      registrationId: string;
+      courseId: string;
+      code: string;
+      title: string;
+      level: string;
+      faculty: string;
+      department: string;
+      semester: string;
+      description: string;
+      examCategory: string;
+      defaultDurationMinutes: number;
+      whatsappGroupLink: string | null;
+      tutorialGroupLink: string | null;
+      accessSource: string;
+      packageName: string | null;
+      grantedAt: Date;
+      paymentId: string | null;
+      paymentReference: string | null;
+      amountPaid: string | null;
+      currency: string;
+      paidAt: Date | null;
+      questionCount: number;
+    }>(
+      `SELECT
+         g.id AS "registrationId",
+         c.id AS "courseId",
+         c.code,
+         c.title,
+         c.level,
+         c.faculty,
+         c.department,
+         c.semester,
+         c.description,
+         c.exam_category AS "examCategory",
+         c.default_duration_minutes AS "defaultDurationMinutes",
+         c.whatsapp_group_link AS "whatsappGroupLink",
+         rp.tutorial_group_link AS "tutorialGroupLink",
+         g.access_source AS "accessSource",
+         rp.name AS "packageName",
+         g.granted_at AS "grantedAt",
+         g.payment_id AS "paymentId",
+         p.payment_reference AS "paymentReference",
+         p.total_amount_charged::text AS "amountPaid",
+         COALESCE(p.currency, c.currency, 'NGN') AS currency,
+         COALESCE(p.paid_at, g.granted_at) AS "paidAt",
+         (
+           SELECT COUNT(*)::int FROM questions q
+           WHERE (
+             q.course_id = c.id
+             OR (q.course_id IS NULL AND c.subject_id IS NOT NULL AND q.subject_id = c.subject_id)
+           )
+           AND q.is_active = TRUE
+           AND COALESCE(q.publication_status, 'published') = 'published'
+         ) AS "questionCount"
+       FROM student_cbt_access_grants g
+       INNER JOIN courses c ON c.id = g.course_id
+       LEFT JOIN registration_packages rp ON rp.id = g.package_id
+       LEFT JOIN payments p ON p.id = g.payment_id
+       WHERE g.student_id = $1
+         AND g.status = 'active'
+         AND c.is_active = TRUE
+       ORDER BY g.granted_at DESC`,
+      [studentId]
+    );
+
+    const seenCourseIds = new Set<string>();
+    const combined = rows.map((r) => {
+      seenCourseIds.add(r.courseId);
+      return {
         ...r,
         activationSource:
-          r.activationSource === 'admin_manual' ? 'admin_manual' : 'paystack',
+          r.activationSource === 'admin_manual' ? ('admin_manual' as const) : ('paystack' as const),
+        accessSource:
+          r.activationSource === 'admin_manual' ? 'legacy_admin_manual' : 'legacy_paystack',
+        packageName: null as string | null,
         courseValue: Number(r.courseValue ?? 2300),
         amountPaid: Number(r.amountPaid ?? 0),
-      })),
+        whatsappGroupLink: normalizeWhatsappGroupLink(r.whatsappGroupLink),
+      };
+    });
+
+    for (const gr of grantRowsRes.rows) {
+      if (seenCourseIds.has(gr.courseId)) continue;
+      seenCourseIds.add(gr.courseId);
+      combined.push({
+        registrationId: gr.registrationId,
+        courseId: gr.courseId,
+        code: gr.code,
+        title: gr.title,
+        level: gr.level,
+        faculty: gr.faculty,
+        department: gr.department,
+        semester: gr.semester,
+        description: gr.description,
+        examCategory: gr.examCategory,
+        defaultDurationMinutes: gr.defaultDurationMinutes,
+        whatsappGroupLink: normalizeWhatsappGroupLink(gr.tutorialGroupLink || gr.whatsappGroupLink),
+        registrationStatus: 'active',
+        activationSource:
+          gr.accessSource === 'legacy_admin_manual' || gr.accessSource === 'manual_admin_grant'
+            ? 'admin_manual'
+            : 'paystack',
+        accessSource: gr.accessSource,
+        packageName: gr.packageName,
+        activatedAt: gr.grantedAt,
+        registeredAt: gr.grantedAt,
+        whatsappNumber: null,
+        paymentId: gr.paymentId,
+        paymentReference:
+          gr.paymentReference ||
+          (gr.accessSource === 'historical_migration'
+            ? 'PREVIOUSLY-PAID-MIGRATED'
+            : gr.accessSource === 'manual_admin_grant'
+              ? 'ADMIN-GRANTED'
+              : 'PACKAGE-UNLOCKED'),
+        paymentStatus: 'successful',
+        courseValue: 0,
+        amountPaid: gr.amountPaid !== null ? Number(gr.amountPaid) : 0,
+        currency: gr.currency,
+        paidAt: gr.paidAt,
+        questionCount: gr.questionCount,
+      });
+    }
+
+    res.json({
+      registeredCourses: combined,
     });
   } catch (err) {
     handleApiError(res, err, 'fetching registered courses');
+  }
+});
+
+// Admin-published Registration Packages for Students (NO student custom selection)
+router.get('/packages', requireAuth, async (req, res) => {
+  try {
+    const packages = await listPublishedPackagesForStudent(req.user!.id);
+    res.json({ packages });
+  } catch (err) {
+    handleApiError(res, err, 'fetching registration packages');
+  }
+});
+
+// Student Registration History + Tutorial Group Invitations
+router.get('/my-registrations', requireAuth, async (req, res) => {
+  try {
+    const data = await listStudentRegistrationsAndGroups(req.user!.id);
+    res.json(data);
+  } catch (err) {
+    handleApiError(res, err, 'fetching student registrations');
   }
 });
 
