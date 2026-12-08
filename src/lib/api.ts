@@ -63,6 +63,7 @@ import type {
   SafeUser,
   SiteBrandingData,
   StudentMaterialPurchaseItem,
+  StudentMigrationEditDetail,
   StudentMigrationLogItem,
   StudentNotificationItem,
   StudentPaymentRecord,
@@ -70,6 +71,10 @@ import type {
   StudentRegistrationsResponse,
   StudyMaterialCourseSummary,
   StudyMaterialItem,
+  SuperAdminStudentCredentialMatch,
+  EditStudentMigrationResponse,
+  MergeMigrationPreviewResponse,
+  MergeMigrationExecuteResponse,
   UserPreferences,
 } from '../types/cbt';
 
@@ -952,6 +957,8 @@ export const api = {
     listRegistrations: (filters?: {
       search?: string;
       courseId?: string;
+      packageId?: string;
+      registrationScope?: 'all' | 'package' | 'course' | 'migrated';
       paymentStatus?: PaymentStatus | '';
       dateFrom?: string;
       dateTo?: string;
@@ -959,6 +966,10 @@ export const api = {
       const search = new URLSearchParams();
       if (filters?.search) search.set('search', filters.search);
       if (filters?.courseId) search.set('courseId', filters.courseId);
+      if (filters?.packageId) search.set('packageId', filters.packageId);
+      if (filters?.registrationScope && filters.registrationScope !== 'all') {
+        search.set('registrationScope', filters.registrationScope);
+      }
       if (filters?.paymentStatus) search.set('paymentStatus', filters.paymentStatus);
       if (filters?.dateFrom) search.set('dateFrom', filters.dateFrom);
       if (filters?.dateTo) search.set('dateTo', filters.dateTo);
@@ -971,6 +982,8 @@ export const api = {
     getRegistrationsExportUrl: (filters?: {
       search?: string;
       courseId?: string;
+      packageId?: string;
+      registrationScope?: 'all' | 'package' | 'course' | 'migrated';
       paymentStatus?: PaymentStatus | '';
       dateFrom?: string;
       dateTo?: string;
@@ -978,6 +991,10 @@ export const api = {
       const search = new URLSearchParams();
       if (filters?.search) search.set('search', filters.search);
       if (filters?.courseId) search.set('courseId', filters.courseId);
+      if (filters?.packageId) search.set('packageId', filters.packageId);
+      if (filters?.registrationScope && filters.registrationScope !== 'all') {
+        search.set('registrationScope', filters.registrationScope);
+      }
       if (filters?.paymentStatus) search.set('paymentStatus', filters.paymentStatus);
       if (filters?.dateFrom) search.set('dateFrom', filters.dateFrom);
       if (filters?.dateTo) search.set('dateTo', filters.dateTo);
@@ -988,6 +1005,8 @@ export const api = {
     listPayments: (filters?: {
       status?: PaymentStatus | '';
       courseId?: string;
+      packageId?: string;
+      paymentScope?: 'all' | 'package' | 'course';
       studentId?: string;
       search?: string;
       dateFrom?: string;
@@ -996,6 +1015,10 @@ export const api = {
       const search = new URLSearchParams();
       if (filters?.status) search.set('status', filters.status);
       if (filters?.courseId) search.set('courseId', filters.courseId);
+      if (filters?.packageId) search.set('packageId', filters.packageId);
+      if (filters?.paymentScope && filters.paymentScope !== 'all') {
+        search.set('paymentScope', filters.paymentScope);
+      }
       if (filters?.studentId) search.set('studentId', filters.studentId);
       if (filters?.search) search.set('search', filters.search);
       if (filters?.dateFrom) search.set('dateFrom', filters.dateFrom);
@@ -1014,11 +1037,13 @@ export const api = {
     listVerificationLogs: (filters?: {
       result?: PaymentVerificationResult | '';
       courseId?: string;
+      packageId?: string;
       search?: string;
     }) => {
       const search = new URLSearchParams();
       if (filters?.result) search.set('result', filters.result);
       if (filters?.courseId) search.set('courseId', filters.courseId);
+      if (filters?.packageId) search.set('packageId', filters.packageId);
       if (filters?.search) search.set('search', filters.search);
       const qs = search.toString();
       return request<{
@@ -1047,6 +1072,7 @@ export const api = {
         action: 'approve_activate' | 'reject';
         studentId?: string;
         courseId?: string;
+        packageId?: string;
         resolutionNote: string;
         reverifyLive?: boolean;
       }
@@ -1668,6 +1694,76 @@ export const api = {
 
       logs: () =>
         request<{ logs: StudentMigrationLogItem[] }>('/api/admin/migration/logs'),
+
+      getStudent: (studentId: string) =>
+        request<StudentMigrationEditDetail>(
+          `/api/admin/migration/student/${encodeURIComponent(studentId)}`
+        ),
+
+      editStudent: (
+        studentId: string,
+        payload: {
+          targetPackageId?: string | null;
+          revokePackageIds?: string[];
+          unlockedCourseIds: string[];
+          note?: string;
+        }
+      ) =>
+        request<EditStudentMigrationResponse>(
+          `/api/admin/migration/student/${encodeURIComponent(studentId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          }
+        ),
+
+      mergePreview: (payload: {
+        sourcePackageIds: string[];
+        targetPackageId: string;
+        studentIds?: string[];
+        extraCourseIds?: string[];
+        includeTargetPackageCourses?: boolean;
+        includeSourceStudentGrants?: boolean;
+      }) =>
+        request<MergeMigrationPreviewResponse>('/api/admin/migration/merge/preview', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+
+      merge: (payload: {
+        sourcePackageIds: string[];
+        targetPackageId: string;
+        studentIds?: string[];
+        extraCourseIds?: string[];
+        includeTargetPackageCourses?: boolean;
+        includeSourceStudentGrants?: boolean;
+        revokeSourcePackages?: boolean;
+        note?: string;
+      }) =>
+        request<MergeMigrationExecuteResponse>('/api/admin/migration/merge', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+    },
+
+    studentCredentials: {
+      lookup: (query: string) =>
+        request<{ query: string; matches: SuperAdminStudentCredentialMatch[] }>(
+          '/api/admin/student-credentials/lookup',
+          {
+            method: 'POST',
+            body: JSON.stringify({ query }),
+          }
+        ),
+
+      setPassword: (studentId: string, newPassword: string) =>
+        request<{ student: SuperAdminStudentCredentialMatch; message: string }>(
+          `/api/admin/student-credentials/${encodeURIComponent(studentId)}/set-password`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ newPassword }),
+          }
+        ),
     },
 
     getRegistrationReports: (filters?: {

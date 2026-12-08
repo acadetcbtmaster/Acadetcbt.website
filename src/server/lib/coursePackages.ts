@@ -17,6 +17,7 @@ export type CbtAccessSource =
   | 'legacy_paystack'
   | 'legacy_admin_manual';
 export type MigrationMatchMode = 'any' | 'all';
+export type MigrationLogMode = MigrationMatchMode | 'edit' | 'merge';
 
 export class PackageValidationError extends Error {
   public readonly statusCode: number;
@@ -1631,6 +1632,9 @@ export async function getAdminRegistrationReports(filters: {
     pendingPaymentsCount: number;
     historicalVerifiedCount: number;
     migrationStatus: string;
+    latestPaymentId: string | null;
+    latestPaymentReference: string | null;
+    latestMigrationBatchId: string | null;
     latestActivityAt: Date;
   }>(
     `SELECT
@@ -1714,6 +1718,24 @@ export async function getAdminRegistrationReports(filters: {
          ) THEN 'awaiting_migration'
          ELSE 'unregistered'
        END AS "migrationStatus",
+       (
+         SELECT p.id::text FROM payments p
+         WHERE p.student_id = u.id
+         ORDER BY (p.payment_status = 'successful') DESC, p.created_at DESC
+         LIMIT 1
+       ) AS "latestPaymentId",
+       (
+         SELECT p.payment_reference FROM payments p
+         WHERE p.student_id = u.id
+         ORDER BY (p.payment_status = 'successful') DESC, p.created_at DESC
+         LIMIT 1
+       ) AS "latestPaymentReference",
+       (
+         SELECT spr.migration_batch_id FROM student_package_registrations spr
+         WHERE spr.student_id = u.id AND spr.status = 'active' AND spr.migration_batch_id IS NOT NULL
+         ORDER BY spr.registered_at DESC
+         LIMIT 1
+       ) AS "latestMigrationBatchId",
        u.created_at AS "latestActivityAt"
      FROM users u
      ${whereSql}
@@ -1809,5 +1831,986 @@ export async function grantManualCbtAccessByAdmin(params: {
     courseCode: code,
     courseTitle: title,
     message: `CBT access granted for ${code} — ${title}.`,
+  };
+}
+
+export interface StudentMigrationEditDetail {
+  student: {
+    id: string;
+    fullName: string;
+    email: string;
+    username: string;
+    registrationCode: string | null;
+    whatsappNumber: string | null;
+  };
+  packageRegistrations: Array<{
+    id: string;
+    packageId: string;
+    packageName: string;
+    registrationSource: PackageRegistrationSource;
+    status: 'active' | 'revoked';
+    migrationBatchId: string | null;
+    notes: string | null;
+    paymentId: string | null;
+    paymentReference: string | null;
+    registeredAt: Date;
+    packageCourseIds: string[];
+    packageCourseCodes: string[];
+  }>;
+  activeGrants: Array<{
+    id: string;
+    courseId: string;
+    courseCode: string;
+    courseTitle: string;
+    accessSource: string;
+    packageId: string | null;
+    packageName: string | null;
+    packageRegistrationId: string | null;
+    grantNote: string | null;
+    grantedAt: Date;
+  }>;
+  unlockedCourseIds: string[];
+  legacyPaidCourseIds: string[];
+}
+
+export async function getStudentMigrationDetails(
+  studentId: string
+): Promise<StudentMigrationEditDetail> {
+  const pool = getPool();
+
+  const stuRes = await pool.query<{
+    id: string;
+    fullName: string;
+    email: string;
+    username: string;
+    registrationCode: string | null;
+    whatsappNumber: string | null;
+  }>(
+    `SELECT
+       id,
+       full_name AS "fullName",
+       email,
+       username,
+       registration_code AS "registrationCode",
+       whatsapp_number AS "whatsappNumber"
+     FROM users
+     WHERE id = $1
+     LIMIT 1`,
+    [studentId]
+  );
+
+  const student = stuRes.rows[0];
+  if (!student) {
+    throw new PackageValidationError('Student account not found.', 404);
+  }
+
+  const [pkgRegsRes, grantsRes, accessMap, legacyRes] = await Promise.all([
+    pool.query<{
+      id: string;
+      packageId: string;
+      packageName: string;
+      registrationSource: PackageRegistrationSource;
+      status: 'active' | 'revoked';
+      migrationBatchId: string | null;
+      notes: string | null;
+      paymentId: string | null;
+      paymentReference: string | null;
+      registeredAt: Date;
+    }>(
+      `SELECT
+         spr.id,
+         spr.package_id AS "packageId",
+         rp.name AS "packageName",
+         spr.registration_source AS "registrationSource",
+         spr.status,
+         spr.migration_batch_id AS "migrationBatchId",
+         spr.notes,
+         spr.payment_id AS "paymentId",
+         p.payment_reference AS "paymentReference",
+         spr.registered_at AS "registeredAt"
+       FROM student_package_registrations spr
+       INNER JOIN registration_packages rp ON rp.id = spr.package_id
+       LEFT JOIN payments p ON p.id = spr.payment_id
+       WHERE spr.student_id = $1
+       ORDER BY (spr.status = 'active') DESC, spr.registered_at DESC`,
+      [studentId]
+    ),
+    pool.query<{
+      id: string;
+      courseId: string;
+      courseCode: string;
+      courseTitle: string;
+      accessSource: string;
+      packageId: string | null;
+      packageName: string | null;
+      packageRegistrationId: string | null;
+      grantNote: string | null;
+      grantedAt: Date;
+    }>(
+      `SELECT
+         g.id,
+         g.course_id AS "courseId",
+         c.code AS "courseCode",
+         c.title AS "courseTitle",
+         g.access_source AS "accessSource",
+         g.package_id AS "packageId",
+         rp.name AS "packageName",
+         g.package_registration_id AS "packageRegistrationId",
+         g.grant_note AS "grantNote",
+         g.granted_at AS "grantedAt"
+       FROM student_cbt_access_grants g
+       INNER JOIN courses c ON c.id = g.course_id
+       LEFT JOIN registration_packages rp ON rp.id = g.package_id
+       WHERE g.student_id = $1 AND g.status = 'active'
+       ORDER BY c.code ASC`,
+      [studentId]
+    ),
+    getStudentCbtAccessMap(studentId, pool),
+    pool.query<{ courseId: string }>(
+      `SELECT DISTINCT cr.course_id AS "courseId"
+       FROM course_registrations cr
+       LEFT JOIN payments p ON p.id = cr.payment_id
+       WHERE cr.student_id = $1
+         AND cr.registration_status = 'active'
+         AND (
+           p.payment_status = 'successful'
+           OR (cr.payment_id IS NULL AND cr.preserved_payment_ref IS NOT NULL)
+         )`,
+      [studentId]
+    ),
+  ]);
+
+  const pkgIds = Array.from(new Set(pkgRegsRes.rows.map((r) => r.packageId)));
+  const pkgCoursesMap = await fetchPackageCoursesMap(pkgIds, pool);
+
+  return {
+    student: {
+      ...student,
+      registrationCode:
+        student.registrationCode?.trim() ||
+        `ACD-${student.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+    },
+    packageRegistrations: pkgRegsRes.rows.map((r) => {
+      const pCourses = pkgCoursesMap.get(r.packageId) || [];
+      return {
+        ...r,
+        packageCourseIds: pCourses.map((c) => c.id),
+        packageCourseCodes: pCourses.map((c) => c.code),
+      };
+    }),
+    activeGrants: grantsRes.rows,
+    unlockedCourseIds: Array.from(accessMap.keys()),
+    legacyPaidCourseIds: legacyRes.rows.map((r) => r.courseId),
+  };
+}
+
+export async function editMigratedStudentPackage(params: {
+  studentId: string;
+  targetPackageId?: string | null;
+  revokePackageIds?: string[];
+  unlockedCourseIds: string[];
+  note?: string;
+  admin: { id: string; fullName: string; email: string };
+  ipAddress?: string | null;
+}) {
+  const uniqueCourseIds = Array.from(
+    new Set(params.unlockedCourseIds.map((c) => c.trim()).filter(Boolean))
+  );
+  const revokePkgSet = new Set(
+    (params.revokePackageIds || []).map((id) => id.trim()).filter(Boolean)
+  );
+  if (params.targetPackageId) {
+    revokePkgSet.delete(params.targetPackageId);
+  }
+
+  const batchId = crypto.randomUUID();
+  const pool = getPool();
+  const client = await pool.connect();
+
+  let targetPackageName: string | null = null;
+  let targetPackageRegistrationId: string | null = null;
+  let addedCourseCodes: string[] = [];
+  let revokedCourseCodes: string[] = [];
+  let revokedPackagesCount = 0;
+
+  try {
+    await client.query('BEGIN');
+    await acquireStudentAccessLock(client, params.studentId);
+
+    const stuRes = await client.query<{
+      id: string;
+      fullName: string;
+      whatsappNumber: string | null;
+    }>(
+      `SELECT id, full_name AS "fullName", whatsapp_number AS "whatsappNumber"
+       FROM users WHERE id = $1 LIMIT 1`,
+      [params.studentId]
+    );
+    const student = stuRes.rows[0];
+    if (!student) {
+      throw new PackageValidationError('Student account not found.', 404);
+    }
+
+    if (params.targetPackageId) {
+      const pkgRes = await client.query<{ id: string; name: string }>(
+        `SELECT id, name FROM registration_packages WHERE id = $1 LIMIT 1`,
+        [params.targetPackageId]
+      );
+      if (!pkgRes.rows[0]) {
+        throw new PackageValidationError('Target registration package not found.', 404);
+      }
+      targetPackageName = pkgRes.rows[0].name;
+    }
+
+    if (uniqueCourseIds.length > 0) {
+      const validCoursesRes = await client.query<{ id: string; code: string }>(
+        `SELECT id, code FROM courses WHERE id = ANY($1::uuid[])`,
+        [uniqueCourseIds]
+      );
+      if (validCoursesRes.rows.length !== uniqueCourseIds.length) {
+        throw new PackageValidationError('One or more selected CBT courses do not exist.');
+      }
+    }
+
+    // Revoke explicitly removed package registrations
+    if (revokePkgSet.size > 0) {
+      const revRes = await client.query<{ id: string }>(
+        `UPDATE student_package_registrations
+         SET status = 'revoked',
+             notes = CASE
+               WHEN COALESCE(notes, '') = '' THEN $3
+               ELSE notes || ' | ' || $3
+             END,
+             updated_at = NOW()
+         WHERE student_id = $1
+           AND package_id = ANY($2::uuid[])
+           AND status = 'active'
+         RETURNING id`,
+        [
+          params.studentId,
+          Array.from(revokePkgSet),
+          params.note?.trim() || `Updated via Admin Migration Editor (${batchId})`,
+        ]
+      );
+      revokedPackagesCount = revRes.rows.length;
+    }
+
+    // Ensure targetPackageId is active if specified
+    if (params.targetPackageId) {
+      const existingPkgReg = await client.query<{ id: string }>(
+        `SELECT id FROM student_package_registrations
+         WHERE student_id = $1 AND package_id = $2 AND status = 'active'
+         LIMIT 1`,
+        [params.studentId, params.targetPackageId]
+      );
+
+      if (existingPkgReg.rows[0]) {
+        targetPackageRegistrationId = existingPkgReg.rows[0].id;
+        await client.query(
+          `UPDATE student_package_registrations
+           SET migrated_by_admin_id = $2,
+               migration_batch_id = $3,
+               notes = COALESCE($4, notes),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [
+            targetPackageRegistrationId,
+            params.admin.id,
+            batchId,
+            params.note?.trim() || `Updated migrated package assignment (${batchId})`,
+          ]
+        );
+      } else {
+        const insertedPkgReg = await client.query<{ id: string }>(
+          `INSERT INTO student_package_registrations (
+             student_id,
+             package_id,
+             payment_id,
+             registration_source,
+             status,
+             whatsapp_number,
+             migrated_by_admin_id,
+             migration_batch_id,
+             notes
+           ) VALUES ($1, $2, NULL, 'historical_migration', 'active', $3, $4, $5, $6)
+           ON CONFLICT DO NOTHING
+           RETURNING id`,
+          [
+            params.studentId,
+            params.targetPackageId,
+            student.whatsappNumber,
+            params.admin.id,
+            batchId,
+            params.note?.trim() || `Edited package migration assignment (batch ${batchId})`,
+          ]
+        );
+        targetPackageRegistrationId = insertedPkgReg.rows[0]?.id ?? null;
+      }
+    }
+
+    // Reconcile active CBT access grants against uniqueCourseIds
+    const desiredCourseSet = new Set(uniqueCourseIds);
+    const currentGrantsRes = await client.query<{
+      id: string;
+      courseId: string;
+      courseCode: string;
+      packageId: string | null;
+      accessSource: string;
+    }>(
+      `SELECT g.id, g.course_id AS "courseId", c.code AS "courseCode", g.package_id AS "packageId", g.access_source AS "accessSource"
+       FROM student_cbt_access_grants g
+       INNER JOIN courses c ON c.id = g.course_id
+       WHERE g.student_id = $1 AND g.status = 'active'`,
+      [params.studentId]
+    );
+
+    const activeGrantByCourse = new Map(currentGrantsRes.rows.map((g) => [g.courseId, g]));
+
+    // 1. Revoke active grants removed by admin
+    for (const grant of currentGrantsRes.rows) {
+      if (!desiredCourseSet.has(grant.courseId)) {
+        await client.query(
+          `UPDATE student_cbt_access_grants
+           SET status = 'revoked',
+               revoked_at = NOW(),
+               grant_note = COALESCE($2, grant_note),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [grant.id, params.note?.trim() || `Removed via Admin Migration Editor (batch ${batchId})`]
+        );
+        revokedCourseCodes.push(grant.courseCode);
+      } else if (params.targetPackageId && grant.packageId !== params.targetPackageId) {
+        // Re-link retained grant cleanly to the new target package if target changed
+        await client.query(
+          `UPDATE student_cbt_access_grants
+           SET package_id = $2,
+               package_registration_id = COALESCE($3, package_registration_id),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [grant.id, params.targetPackageId, targetPackageRegistrationId]
+        );
+      }
+    }
+
+    // 2. Also suppress any legacy course_registrations fallback for unchecked courses
+    const uncheckedCoursesForLegacy = await client.query<{ courseId: string; courseCode: string }>(
+      `SELECT DISTINCT cr.course_id AS "courseId", c.code AS "courseCode"
+       FROM course_registrations cr
+       INNER JOIN courses c ON c.id = cr.course_id
+       WHERE cr.student_id = $1 AND cr.registration_status = 'active'`,
+      [params.studentId]
+    );
+    for (const lc of uncheckedCoursesForLegacy.rows) {
+      if (!desiredCourseSet.has(lc.courseId) && !activeGrantByCourse.has(lc.courseId)) {
+        await client.query(
+          `INSERT INTO student_cbt_access_grants (
+             student_id, course_id, access_source, status, granted_by_admin_id, grant_note, revoked_at
+           ) VALUES ($1, $2, 'historical_migration', 'revoked', $3, $4, NOW())`,
+          [
+            params.studentId,
+            lc.courseId,
+            params.admin.id,
+            params.note?.trim() || `Legacy access revoked via Migration Editor (batch ${batchId})`,
+          ]
+        );
+        revokedCourseCodes.push(lc.courseCode);
+      }
+    }
+
+    // 3. Grant newly checked courses
+    const courseCodeRows: Array<{ id: string; code: string }> =
+      uniqueCourseIds.length > 0
+        ? (
+            await client.query<{ id: string; code: string }>(
+              `SELECT id, code FROM courses WHERE id = ANY($1::uuid[])`,
+              [uniqueCourseIds]
+            )
+          ).rows
+        : [];
+    const codeById = new Map<string, string>(courseCodeRows.map((r) => [r.id, r.code]));
+
+    for (const courseId of uniqueCourseIds) {
+      if (activeGrantByCourse.has(courseId)) continue;
+      await client.query(
+        `INSERT INTO student_cbt_access_grants (
+           student_id,
+           course_id,
+           access_source,
+           package_id,
+           package_registration_id,
+           payment_id,
+           status,
+           granted_by_admin_id,
+           grant_note
+         ) VALUES ($1, $2, $3, $4, $5, NULL, 'active', $6, $7)
+         ON CONFLICT DO NOTHING`,
+        [
+          params.studentId,
+          courseId,
+          params.targetPackageId ? 'historical_migration' : 'manual_admin_grant',
+          params.targetPackageId ?? null,
+          targetPackageRegistrationId,
+          params.admin.id,
+          params.note?.trim() || `Added via Admin Migration Editor (batch ${batchId})`,
+        ]
+      );
+      addedCourseCodes.push(codeById.get(courseId) || courseId);
+    }
+
+    const logPkgId =
+      params.targetPackageId ||
+      currentGrantsRes.rows.find((g) => g.packageId)?.packageId ||
+      null;
+
+    if (logPkgId) {
+      await client.query(
+        `INSERT INTO student_migration_logs (
+           batch_id,
+           package_id,
+           admin_user_id,
+           match_mode,
+           selected_course_ids,
+           matched_students_count,
+           migrated_students_count,
+           skipped_students_count,
+           granted_cbt_count,
+           details
+         ) VALUES ($1, $2, $3, 'edit', $4::jsonb, 1, 1, 0, $5, $6::jsonb)`,
+        [
+          batchId,
+          logPkgId,
+          params.admin.id,
+          JSON.stringify(uniqueCourseIds),
+          addedCourseCodes.length,
+          JSON.stringify({
+            action: 'edit_student_migration',
+            studentId: params.studentId,
+            studentName: student.fullName,
+            targetPackageName,
+            addedCourseCodes,
+            revokedCourseCodes: Array.from(new Set(revokedCourseCodes)),
+            revokedPackagesCount,
+            note: params.note?.trim() || null,
+          }),
+        ]
+      );
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  await writeAuditLog({
+    actorUserId: params.admin.id,
+    action: 'admin.migration.edit_student',
+    entityType: 'user',
+    entityId: params.studentId,
+    metadata: {
+      batchId,
+      targetPackageId: params.targetPackageId ?? null,
+      targetPackageName,
+      unlockedCount: uniqueCourseIds.length,
+      addedCourseCodes,
+      revokedCourseCodes: Array.from(new Set(revokedCourseCodes)),
+      revokedPackagesCount,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  const updatedDetails = await getStudentMigrationDetails(params.studentId);
+  return {
+    batchId,
+    details: updatedDetails,
+    addedCount: addedCourseCodes.length,
+    revokedCount: Array.from(new Set(revokedCourseCodes)).length,
+    message: `Saved migrated courses & package access for ${updatedDetails.student.fullName} (${updatedDetails.unlockedCourseIds.length} active CBT course(s)).`,
+  };
+}
+
+export interface MergeMigrationCandidate {
+  studentId: string;
+  fullName: string;
+  email: string;
+  registrationCode: string | null;
+  sourcePackages: Array<{ packageId: string; packageName: string; registrationSource: string }>;
+  existingUnlockedCourses: Array<{ id: string; code: string; title: string }>;
+  newCoursesToUnlock: Array<{ id: string; code: string; title: string }>;
+  alreadyHasTargetPackage: boolean;
+}
+
+export async function previewMergeMigratedPackages(params: {
+  sourcePackageIds: string[];
+  targetPackageId: string;
+  studentIds?: string[];
+  extraCourseIds?: string[];
+  includeTargetPackageCourses?: boolean;
+  includeSourceStudentGrants?: boolean;
+}) {
+  const pool = getPool();
+  const uniqueSourceIds = Array.from(
+    new Set(params.sourcePackageIds.map((id) => id.trim()).filter(Boolean))
+  );
+  if (uniqueSourceIds.length === 0) {
+    throw new PackageValidationError('Select at least one source package to merge from.');
+  }
+
+  const uniqueExtraIds = Array.from(
+    new Set((params.extraCourseIds || []).map((id) => id.trim()).filter(Boolean))
+  );
+
+  const [sourcePkgsRes, targetPkgRes, targetCoursesRes, extraCoursesRes] = await Promise.all([
+    pool.query<{ id: string; name: string }>(
+      `SELECT id, name FROM registration_packages WHERE id = ANY($1::uuid[])`,
+      [uniqueSourceIds]
+    ),
+    pool.query<{ id: string; name: string; status: PackageStatus }>(
+      `SELECT id, name, status FROM registration_packages WHERE id = $1 LIMIT 1`,
+      [params.targetPackageId]
+    ),
+    pool.query<{ id: string; code: string; title: string }>(
+      `SELECT c.id, c.code, c.title
+       FROM registration_package_courses rpc
+       INNER JOIN courses c ON c.id = rpc.course_id
+       WHERE rpc.package_id = $1
+       ORDER BY rpc.sort_order ASC, c.code ASC`,
+      [params.targetPackageId]
+    ),
+    uniqueExtraIds.length > 0
+      ? pool.query<{ id: string; code: string; title: string }>(
+          `SELECT id, code, title FROM courses WHERE id = ANY($1::uuid[]) ORDER BY code ASC`,
+          [uniqueExtraIds]
+        )
+      : Promise.resolve({ rows: [] }),
+  ]);
+
+  const targetPkg = targetPkgRes.rows[0];
+  if (!targetPkg) {
+    throw new PackageValidationError('Target registration package not found.', 404);
+  }
+  if (sourcePkgsRes.rows.length !== uniqueSourceIds.length) {
+    throw new PackageValidationError('One or more selected source packages were not found.');
+  }
+
+  const filterIds =
+    params.studentIds && params.studentIds.length > 0
+      ? Array.from(new Set(params.studentIds.map((s) => s.trim()).filter(Boolean)))
+      : null;
+
+  const affectedRegsRes = await pool.query<{
+    studentId: string;
+    fullName: string;
+    email: string;
+    registrationCode: string | null;
+    packageId: string;
+    packageName: string;
+    registrationSource: string;
+  }>(
+    `SELECT
+       spr.student_id AS "studentId",
+       u.full_name AS "fullName",
+       u.email,
+       u.registration_code AS "registrationCode",
+       spr.package_id AS "packageId",
+       rp.name AS "packageName",
+       spr.registration_source AS "registrationSource"
+     FROM student_package_registrations spr
+     INNER JOIN users u ON u.id = spr.student_id
+     INNER JOIN registration_packages rp ON rp.id = spr.package_id
+     WHERE spr.package_id = ANY($1::uuid[])
+       AND spr.status = 'active'
+       ${filterIds ? 'AND spr.student_id = ANY($2::uuid[])' : ''}
+     ORDER BY u.full_name ASC`,
+    filterIds ? [uniqueSourceIds, filterIds] : [uniqueSourceIds]
+  );
+
+  const byStudent = new Map<
+    string,
+    {
+      studentId: string;
+      fullName: string;
+      email: string;
+      registrationCode: string | null;
+      sourcePackages: Array<{ packageId: string; packageName: string; registrationSource: string }>;
+    }
+  >();
+
+  for (const row of affectedRegsRes.rows) {
+    let entry = byStudent.get(row.studentId);
+    if (!entry) {
+      entry = {
+        studentId: row.studentId,
+        fullName: row.fullName,
+        email: row.email,
+        registrationCode: row.registrationCode,
+        sourcePackages: [],
+      };
+      byStudent.set(row.studentId, entry);
+    }
+    entry.sourcePackages.push({
+      packageId: row.packageId,
+      packageName: row.packageName,
+      registrationSource: row.registrationSource,
+    });
+  }
+
+  const studentIds = Array.from(byStudent.keys());
+  const activeGrantsByStudent = new Map<string, Map<string, { id: string; code: string; title: string }>>();
+  const targetActiveSet = new Set<string>();
+
+  if (studentIds.length > 0) {
+    const [grantsRes, targetRegsRes] = await Promise.all([
+      pool.query<{ studentId: string; courseId: string; code: string; title: string }>(
+        `SELECT g.student_id AS "studentId", c.id AS "courseId", c.code, c.title
+         FROM student_cbt_access_grants g
+         INNER JOIN courses c ON c.id = g.course_id
+         WHERE g.student_id = ANY($1::uuid[]) AND g.status = 'active'`,
+        [studentIds]
+      ),
+      pool.query<{ studentId: string }>(
+        `SELECT student_id AS "studentId"
+         FROM student_package_registrations
+         WHERE student_id = ANY($1::uuid[]) AND package_id = $2 AND status = 'active'`,
+        [studentIds, params.targetPackageId]
+      ),
+    ]);
+
+    for (const g of grantsRes.rows) {
+      let map = activeGrantsByStudent.get(g.studentId);
+      if (!map) {
+        map = new Map();
+        activeGrantsByStudent.set(g.studentId, map);
+      }
+      map.set(g.courseId, { id: g.courseId, code: g.code, title: g.title });
+    }
+    for (const tr of targetRegsRes.rows) {
+      targetActiveSet.add(tr.studentId);
+    }
+  }
+
+  const includeTarget = params.includeTargetPackageCourses !== false;
+  const targetAndExtra = new Map<string, { id: string; code: string; title: string }>();
+  if (includeTarget) {
+    for (const tc of targetCoursesRes.rows) targetAndExtra.set(tc.id, tc);
+  }
+  for (const ec of extraCoursesRes.rows) targetAndExtra.set(ec.id, ec);
+
+  const candidates: MergeMigrationCandidate[] = Array.from(byStudent.values()).map((s) => {
+    const existingMap = activeGrantsByStudent.get(s.studentId) ?? new Map();
+    const newCoursesToUnlock: Array<{ id: string; code: string; title: string }> = [];
+    for (const [cid, course] of targetAndExtra.entries()) {
+      if (!existingMap.has(cid)) {
+        newCoursesToUnlock.push(course);
+      }
+    }
+    return {
+      studentId: s.studentId,
+      fullName: s.fullName,
+      email: s.email,
+      registrationCode: s.registrationCode,
+      sourcePackages: s.sourcePackages,
+      existingUnlockedCourses: Array.from(existingMap.values()).sort((a, b) =>
+        a.code.localeCompare(b.code)
+      ),
+      newCoursesToUnlock: newCoursesToUnlock.sort((a, b) => a.code.localeCompare(b.code)),
+      alreadyHasTargetPackage: targetActiveSet.has(s.studentId),
+    };
+  });
+
+  return {
+    sourcePackages: sourcePkgsRes.rows,
+    targetPackage: {
+      id: targetPkg.id,
+      name: targetPkg.name,
+      status: targetPkg.status,
+      courses: targetCoursesRes.rows,
+    },
+    candidates,
+    summary: {
+      totalStudents: candidates.length,
+      totalNewCoursesToUnlock: candidates.reduce((acc, c) => acc + c.newCoursesToUnlock.length, 0),
+    },
+  };
+}
+
+export async function mergeMigratedPackagesOrStudents(params: {
+  sourcePackageIds: string[];
+  targetPackageId: string;
+  studentIds?: string[];
+  extraCourseIds?: string[];
+  includeTargetPackageCourses?: boolean;
+  includeSourceStudentGrants?: boolean;
+  revokeSourcePackages?: boolean;
+  note?: string;
+  admin: { id: string; fullName: string; email: string };
+  ipAddress?: string | null;
+}) {
+  const preview = await previewMergeMigratedPackages({
+    sourcePackageIds: params.sourcePackageIds,
+    targetPackageId: params.targetPackageId,
+    studentIds: params.studentIds,
+    extraCourseIds: params.extraCourseIds,
+    includeTargetPackageCourses: params.includeTargetPackageCourses,
+    includeSourceStudentGrants: params.includeSourceStudentGrants,
+  });
+
+  if (preview.candidates.length === 0) {
+    throw new PackageValidationError(
+      'No active student package registrations were found in the selected source package(s).'
+    );
+  }
+
+  const batchId = crypto.randomUUID();
+  const revokeSources = params.revokeSourcePackages !== false;
+  const includeTarget = params.includeTargetPackageCourses !== false;
+  const includeSourceGrants = params.includeSourceStudentGrants !== false;
+  const sourcePkgIdsToRevoke = params.sourcePackageIds.filter((id) => id !== params.targetPackageId);
+  const sortedCandidates = [...preview.candidates].sort((a, b) =>
+    a.studentId.localeCompare(b.studentId)
+  );
+
+  const pool = getPool();
+  const client = await pool.connect();
+
+  let mergedStudentsCount = 0;
+  let grantedCbtCount = 0;
+  let relinkedGrantsCount = 0;
+  let revokedSourceRegsCount = 0;
+
+  try {
+    await client.query('BEGIN');
+
+    const extraIds = Array.from(
+      new Set((params.extraCourseIds || []).map((id) => id.trim()).filter(Boolean))
+    );
+    const targetCourseIds = includeTarget ? preview.targetPackage.courses.map((c) => c.id) : [];
+    const unionTemplateCourseIds = Array.from(new Set([...targetCourseIds, ...extraIds]));
+
+    for (const candidate of sortedCandidates) {
+      await acquireStudentAccessLock(client, candidate.studentId);
+
+      // Ensure active target package registration exists
+      let targetPkgRegId: string | null = null;
+      const existingTargetReg = await client.query<{ id: string }>(
+        `SELECT id FROM student_package_registrations
+         WHERE student_id = $1 AND package_id = $2 AND status = 'active'
+         LIMIT 1`,
+        [candidate.studentId, preview.targetPackage.id]
+      );
+
+      if (existingTargetReg.rows[0]) {
+        targetPkgRegId = existingTargetReg.rows[0].id;
+      } else {
+        const stuWpRes = await client.query<{ whatsapp_number: string | null }>(
+          `SELECT whatsapp_number FROM users WHERE id = $1 LIMIT 1`,
+          [candidate.studentId]
+        );
+        const insertedTargetReg = await client.query<{ id: string }>(
+          `INSERT INTO student_package_registrations (
+             student_id,
+             package_id,
+             payment_id,
+             registration_source,
+             status,
+             whatsapp_number,
+             migrated_by_admin_id,
+             migration_batch_id,
+             notes
+           ) VALUES ($1, $2, NULL, 'historical_migration', 'active', $3, $4, $5, $6)
+           ON CONFLICT DO NOTHING
+           RETURNING id`,
+          [
+            candidate.studentId,
+            preview.targetPackage.id,
+            stuWpRes.rows[0]?.whatsapp_number ?? null,
+            params.admin.id,
+            batchId,
+            params.note?.trim() ||
+              `Merged from package(s): ${candidate.sourcePackages.map((p) => p.packageName).join(', ')}`,
+          ]
+        );
+        targetPkgRegId = insertedTargetReg.rows[0]?.id ?? null;
+      }
+
+      // Re-link existing active CBT grants from merged source packages to targetPackageId (if keep grants enabled)
+      if (includeSourceGrants && sourcePkgIdsToRevoke.length > 0) {
+        const relinkRes = await client.query<{ id: string }>(
+          `UPDATE student_cbt_access_grants
+           SET package_id = $2,
+               package_registration_id = COALESCE($3, package_registration_id),
+               grant_note = COALESCE($4, grant_note),
+               updated_at = NOW()
+           WHERE student_id = $1
+             AND package_id = ANY($5::uuid[])
+             AND status = 'active'
+           RETURNING id`,
+          [
+            candidate.studentId,
+            preview.targetPackage.id,
+            targetPkgRegId,
+            params.note?.trim() ||
+              `Merged into "${preview.targetPackage.name}" (batch ${batchId})`,
+            sourcePkgIdsToRevoke,
+          ]
+        );
+        relinkedGrantsCount += relinkRes.rows.length;
+      }
+
+      // Unlock any courses in target package + extraCourseIds that the student doesn't already have active
+      for (const courseId of unionTemplateCourseIds) {
+        const activeCheck = await client.query<{ id: string }>(
+          `SELECT id FROM student_cbt_access_grants
+           WHERE student_id = $1 AND course_id = $2 AND status = 'active'
+           LIMIT 1`,
+          [candidate.studentId, courseId]
+        );
+        if (activeCheck.rows.length > 0) {
+          continue;
+        }
+        const insertedGrant = await client.query<{ id: string }>(
+          `INSERT INTO student_cbt_access_grants (
+             student_id,
+             course_id,
+             access_source,
+             package_id,
+             package_registration_id,
+             payment_id,
+             status,
+             granted_by_admin_id,
+             grant_note
+           ) VALUES ($1, $2, 'historical_migration', $3, $4, NULL, 'active', $5, $6)
+           ON CONFLICT DO NOTHING
+           RETURNING id`,
+          [
+            candidate.studentId,
+            courseId,
+            preview.targetPackage.id,
+            targetPkgRegId,
+            params.admin.id,
+            params.note?.trim() ||
+              `Unlocked via package migration merge into "${preview.targetPackage.name}" (batch ${batchId})`,
+          ]
+        );
+        if (insertedGrant.rows.length > 0) {
+          grantedCbtCount += 1;
+        }
+      }
+
+      // Optionally revoke superseded source package registrations (never touches payments!)
+      if (revokeSources && sourcePkgIdsToRevoke.length > 0) {
+        const revRes = await client.query<{ id: string }>(
+          `UPDATE student_package_registrations
+           SET status = 'revoked',
+               notes = CASE
+                 WHEN COALESCE(notes, '') = '' THEN $3
+                 ELSE notes || ' | ' || $3
+               END,
+               updated_at = NOW()
+           WHERE student_id = $1
+             AND package_id = ANY($2::uuid[])
+             AND status = 'active'
+           RETURNING id`,
+          [
+            candidate.studentId,
+            sourcePkgIdsToRevoke,
+            `Merged into "${preview.targetPackage.name}" (batch ${batchId})`,
+          ]
+        );
+        revokedSourceRegsCount += revRes.rows.length;
+      }
+
+      mergedStudentsCount += 1;
+    }
+
+    await client.query(
+      `INSERT INTO student_migration_logs (
+         batch_id,
+         package_id,
+         admin_user_id,
+         match_mode,
+         selected_course_ids,
+         matched_students_count,
+         migrated_students_count,
+         skipped_students_count,
+         granted_cbt_count,
+         details
+       ) VALUES ($1, $2, $3, 'merge', $4::jsonb, $5, $6, 0, $7, $8::jsonb)`,
+      [
+        batchId,
+        preview.targetPackage.id,
+        params.admin.id,
+        JSON.stringify(unionTemplateCourseIds),
+        sortedCandidates.length,
+        mergedStudentsCount,
+        grantedCbtCount,
+        JSON.stringify({
+          action: 'merge_packages',
+          sourcePackageIds: params.sourcePackageIds,
+          sourcePackageNames: preview.sourcePackages.map((p) => p.name),
+          targetPackageName: preview.targetPackage.name,
+          revokeSourcePackages: revokeSources,
+          relinkedGrantsCount,
+          revokedSourceRegsCount,
+          mergedStudentIds: sortedCandidates.map((c) => c.studentId),
+          note: params.note?.trim() || null,
+        }),
+      ]
+    );
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  await writeAuditLog({
+    actorUserId: params.admin.id,
+    action: 'admin.migration.merge_packages',
+    entityType: 'registration_package',
+    entityId: preview.targetPackage.id,
+    metadata: {
+      batchId,
+      sourcePackageIds: params.sourcePackageIds,
+      targetPackageId: preview.targetPackage.id,
+      targetPackageName: preview.targetPackage.name,
+      mergedStudentsCount,
+      grantedCbtCount,
+      relinkedGrantsCount,
+      revokedSourceRegsCount,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  for (const candidate of sortedCandidates) {
+    try {
+      await createStudentNotification({
+        recipientUserId: candidate.studentId,
+        senderUserId: params.admin.id,
+        senderName: 'Acadet CBT Administration',
+        notificationType: 'system',
+        title: `Registration Package Updated: ${preview.targetPackage.name}`,
+        message: `Your migrated courses and registration package have been consolidated into "${preview.targetPackage.name}". All assigned CBT exams remain accessible in your CBT dashboard.`,
+        actionLabel: 'Open My Registrations',
+        idempotencyKey: `pkg-merge:${batchId}:${candidate.studentId}`,
+      });
+    } catch (notifyErr) {
+      console.warn('[Merge Migration Notification Warning]', notifyErr);
+    }
+  }
+
+  return {
+    batchId,
+    targetPackageId: preview.targetPackage.id,
+    targetPackageName: preview.targetPackage.name,
+    mergedStudentsCount,
+    grantedCbtCount,
+    relinkedGrantsCount,
+    revokedSourceRegsCount,
+    message: `Merged ${mergedStudentsCount} student(s) into "${preview.targetPackage.name}" (${relinkedGrantsCount} existing grant(s) consolidated, ${grantedCbtCount} new CBT unlock(s), ${revokedSourceRegsCount} source package registration(s) replaced).`,
   };
 }

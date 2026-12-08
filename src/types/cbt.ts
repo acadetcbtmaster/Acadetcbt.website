@@ -572,6 +572,12 @@ export interface AdminOverview {
   totalNetSettlementNaira?: number;
   totalReconciledPayments?: number;
   totalShortfallPayments?: number;
+  totalRegistrationPackages?: number;
+  activeRegistrationPackages?: number;
+  totalActivePackageRegistrations?: number;
+  totalMigratedRegistrations?: number;
+  totalPackageRevenueNaira?: number;
+  totalCbtAccessGrants?: number;
 }
 
 export interface AdminCourseItem {
@@ -670,17 +676,24 @@ export interface AdminQuestionItem {
 
 export interface AdminRegistrationItem {
   id: string;
+  registrationScope?: 'course' | 'package';
   studentId: string;
   studentName: string;
   studentEmail: string;
   studentRegistrationCode?: string | null;
   whatsappNumber?: string | null;
   courseId: string;
+  packageId?: string | null;
+  packageName?: string | null;
+  packageCourseCodes?: string[];
+  migrationBatchId?: string | null;
+  linkedHistoricalReferences?: string | null;
   courseCode: string;
   courseTitle: string;
-  paymentId: string;
+  paymentId: string | null;
   paymentReference: string;
   activationSource?: ActivationSource;
+  registrationSource?: string | null;
   courseValue?: number;
   totalAmountCharged?: number;
   amount: number;
@@ -708,6 +721,7 @@ export interface AdminPaymentRecord {
   courseId: string;
   packageId?: string | null;
   packageName?: string | null;
+  packageCourseCodes?: string[];
   courseCode: string;
   courseTitle: string;
   paymentReference: string;
@@ -785,6 +799,20 @@ export interface StudentExamHistoryItem {
 
 export interface AdminStudentProfile {
   student: SafeUser;
+  packageRegistrations?: Array<{
+    id: string;
+    packageId: string;
+    packageName: string;
+    packagePrice: number;
+    currency: string;
+    registrationSource: PackageRegistrationSource;
+    paymentId: string | null;
+    paymentReference: string | null;
+    amountPaid: number | null;
+    migrationBatchId: string | null;
+    registeredAt: string;
+    courseCodes: string[];
+  }>;
   coursesStatus: Array<{
     courseId: string;
     code: string;
@@ -795,6 +823,8 @@ export interface AdminStudentProfile {
     currency: string;
     isRegistered: boolean;
     activationSource?: ActivationSource | null;
+    accessSource?: string | null;
+    packageName?: string | null;
     registeredAt: string | null;
     whatsappNumber?: string | null;
     paymentStatus: PaymentStatus | null;
@@ -806,6 +836,7 @@ export interface AdminStudentProfile {
   summary: {
     totalPublishedCourses: number;
     totalCoursesRegistered: number;
+    totalPackageRegistrations?: number;
     totalSuccessfulPayments: number;
     totalAmountPaid: number;
     totalSubmittedExams: number;
@@ -908,6 +939,7 @@ export interface AdminPaymentVerificationLog {
   paymentId: string | null;
   courseId: string | null;
   packageId?: string | null;
+  packageName?: string | null;
   courseCode: string | null;
   courseTitle: string | null;
   paymentReference: string;
@@ -1368,6 +1400,7 @@ export type PackageRegistrationSource =
   | 'historical_migration'
   | 'manual_admin_grant';
 export type MigrationMatchMode = 'any' | 'all';
+export type MigrationLogMode = MigrationMatchMode | 'edit' | 'merge';
 
 export interface PackageCourseSummary {
   id: string;
@@ -1527,7 +1560,7 @@ export interface StudentMigrationLogItem {
   packageName: string;
   adminUserId: string | null;
   adminName: string | null;
-  matchMode: MigrationMatchMode;
+  matchMode: MigrationLogMode;
   selectedCourseIds: string[];
   matchedStudentsCount: number;
   migratedStudentsCount: number;
@@ -1555,6 +1588,9 @@ export interface AdminRegistrationReportRecord {
   pendingPaymentsCount: number;
   historicalVerifiedCount: number;
   migrationStatus: string;
+  latestPaymentId?: string | null;
+  latestPaymentReference?: string | null;
+  latestMigrationBatchId?: string | null;
   latestActivityAt: string;
 }
 
@@ -1571,5 +1607,109 @@ export interface AdminRegistrationReportsResponse {
   };
   records: AdminRegistrationReportRecord[];
 }
+
+export interface StudentMigrationEditDetail {
+  student: {
+    id: string;
+    fullName: string;
+    email: string;
+    username: string;
+    registrationCode: string | null;
+    whatsappNumber: string | null;
+  };
+  packageRegistrations: Array<{
+    id: string;
+    packageId: string;
+    packageName: string;
+    registrationSource: PackageRegistrationSource;
+    status: 'active' | 'revoked';
+    migrationBatchId: string | null;
+    notes: string | null;
+    paymentId: string | null;
+    paymentReference: string | null;
+    registeredAt: string;
+    packageCourseIds: string[];
+    packageCourseCodes: string[];
+  }>;
+  activeGrants: Array<{
+    id: string;
+    courseId: string;
+    courseCode: string;
+    courseTitle: string;
+    accessSource: string;
+    packageId: string | null;
+    packageName: string | null;
+    packageRegistrationId: string | null;
+    grantNote: string | null;
+    grantedAt: string;
+  }>;
+  unlockedCourseIds: string[];
+  legacyPaidCourseIds: string[];
+}
+
+export interface EditStudentMigrationResponse {
+  batchId: string;
+  details: StudentMigrationEditDetail;
+  addedCount: number;
+  revokedCount: number;
+  message: string;
+}
+
+export interface MergeMigrationCandidate {
+  studentId: string;
+  fullName: string;
+  email: string;
+  registrationCode: string | null;
+  sourcePackages: Array<{
+    packageId: string;
+    packageName: string;
+    registrationSource: string;
+  }>;
+  existingUnlockedCourses: Array<{ id: string; code: string; title: string }>;
+  newCoursesToUnlock: Array<{ id: string; code: string; title: string }>;
+  alreadyHasTargetPackage: boolean;
+}
+
+export interface MergeMigrationPreviewResponse {
+  sourcePackages: Array<{ id: string; name: string }>;
+  targetPackage: {
+    id: string;
+    name: string;
+    status: PackageStatus;
+    courses: Array<{ id: string; code: string; title: string }>;
+  };
+  candidates: MergeMigrationCandidate[];
+  summary: {
+    totalStudents: number;
+    totalNewCoursesToUnlock: number;
+  };
+}
+
+export interface MergeMigrationExecuteResponse {
+  batchId: string;
+  targetPackageId: string;
+  targetPackageName: string;
+  mergedStudentsCount: number;
+  grantedCbtCount: number;
+  relinkedGrantsCount: number;
+  revokedSourceRegsCount: number;
+  message: string;
+}
+
+export interface SuperAdminStudentCredentialMatch {
+  studentId: string;
+  fullName: string;
+  username: string;
+  email: string;
+  registrationCode: string | null;
+  whatsappNumber: string | null;
+  accountStatus: 'active' | 'suspended';
+  emailVerified: boolean;
+  hasSavedPassword: boolean;
+  savedPassword: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 
 

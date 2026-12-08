@@ -77,6 +77,7 @@ import type {
   QuestionPublicationStatus,
   QuestionStatsSummary,
   ReconciliationStatus,
+  RegistrationPackageAdminItem,
   SafeUser,
   SiteBrandingData,
   SocialLinksMap,
@@ -98,6 +99,7 @@ import { formatCurrency } from './CourseRegistrationView';
 import { Gst111ManualActivationPanel } from './Gst111ManualActivationPanel';
 import { PaymentReceiptModal } from './PaymentReceiptModal';
 import { QuestionStatsDashboard } from './QuestionStatsDashboard';
+import { SuperAdminStudentPasswordLookupCard } from './SuperAdminStudentPasswordLookupCard';
 
 interface AdminConsoleProps {
   onCatalogUpdated: () => Promise<void>;
@@ -251,6 +253,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [section, setSection] = useState<AdminSection>('overview');
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [courses, setCourses] = useState<AdminCourseItem[]>([]);
+  const [packages, setPackages] = useState<RegistrationPackageAdminItem[]>([]);
   const [questions, setQuestions] = useState<AdminQuestionItem[]>([]);
   const [materials, setMaterials] = useState<StudyMaterialItem[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
@@ -282,6 +285,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   // Registration filters & modal
   const [regSearch, setRegSearch] = useState('');
   const [regCourseId, setRegCourseId] = useState('');
+  const [regPackageId, setRegPackageId] = useState('');
+  const [regScope, setRegScope] = useState<'all' | 'package' | 'course' | 'migrated'>('all');
   const [regPayStatus, setRegPayStatus] = useState<PaymentStatus | ''>('');
   const [regDateFrom, setRegDateFrom] = useState('');
   const [regDateTo, setRegDateTo] = useState('');
@@ -292,6 +297,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [paySearch, setPaySearch] = useState('');
   const [payStatus, setPayStatus] = useState<PaymentStatus | ''>('');
   const [payCourseId, setPayCourseId] = useState('');
+  const [payPackageId, setPayPackageId] = useState('');
+  const [payScope, setPayScope] = useState<'all' | 'package' | 'course'>('all');
   const [payDateFrom, setPayDateFrom] = useState('');
   const [payDateTo, setPayDateTo] = useState('');
   const [selectedPayment, setSelectedPayment] = useState<AdminPaymentRecord | null>(null);
@@ -305,11 +312,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   }>({ total: 0, counts: {} });
   const [verifResultFilter, setVerifResultFilter] = useState<PaymentVerificationResult | ''>('');
   const [verifCourseId, setVerifCourseId] = useState('');
+  const [verifPackageId, setVerifPackageId] = useState('');
   const [verifSearch, setVerifSearch] = useState('');
   const [loadingVerifLogs, setLoadingVerifLogs] = useState(false);
   const [inspectingLog, setInspectingLog] = useState<AdminPaymentVerificationLog | null>(null);
   const [resolveStudentId, setResolveStudentId] = useState('');
   const [resolveCourseId, setResolveCourseId] = useState('');
+  const [resolvePackageId, setResolvePackageId] = useState('');
   const [resolveNote, setResolveNote] = useState('');
 
   // User Management filters & lifecycle modals
@@ -437,26 +446,119 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [emailStatusOverview, setEmailStatusOverview] =
     useState<AdminEmailStatusOverview | null>(null);
 
-  const loadRegistrations = async () => {
+  const loadRegistrations = async (overrides?: {
+    search?: string;
+    courseId?: string;
+    packageId?: string;
+    registrationScope?: 'all' | 'package' | 'course' | 'migrated';
+    paymentStatus?: PaymentStatus | '';
+    dateFrom?: string;
+    dateTo?: string;
+  }) => {
+    const searchVal = overrides?.search !== undefined ? overrides.search : regSearch;
+    const courseVal = overrides?.courseId !== undefined ? overrides.courseId : regCourseId;
+    const packageVal = overrides?.packageId !== undefined ? overrides.packageId : regPackageId;
+    const scopeVal =
+      overrides?.registrationScope !== undefined ? overrides.registrationScope : regScope;
+    const statusVal =
+      overrides?.paymentStatus !== undefined ? overrides.paymentStatus : regPayStatus;
+    const fromVal = overrides?.dateFrom !== undefined ? overrides.dateFrom : regDateFrom;
+    const toVal = overrides?.dateTo !== undefined ? overrides.dateTo : regDateTo;
+
     const res = await api.admin.listRegistrations({
-      search: regSearch || undefined,
-      courseId: regCourseId || undefined,
-      paymentStatus: regPayStatus || undefined,
-      dateFrom: regDateFrom || undefined,
-      dateTo: regDateTo || undefined,
+      search: searchVal || undefined,
+      courseId: courseVal || undefined,
+      packageId: packageVal || undefined,
+      registrationScope: scopeVal !== 'all' ? scopeVal : undefined,
+      paymentStatus: statusVal || undefined,
+      dateFrom: fromVal || undefined,
+      dateTo: toVal || undefined,
     });
     setRegistrations(res.registrations);
   };
 
-  const loadPayments = async () => {
+  const loadPayments = async (overrides?: {
+    status?: PaymentStatus | '';
+    courseId?: string;
+    packageId?: string;
+    paymentScope?: 'all' | 'package' | 'course';
+    search?: string;
+    dateFrom?: string;
+    dateTo?: string;
+  }) => {
+    const statusVal = overrides?.status !== undefined ? overrides.status : payStatus;
+    const courseVal = overrides?.courseId !== undefined ? overrides.courseId : payCourseId;
+    const packageVal = overrides?.packageId !== undefined ? overrides.packageId : payPackageId;
+    const scopeVal =
+      overrides?.paymentScope !== undefined ? overrides.paymentScope : payScope;
+    const searchVal = overrides?.search !== undefined ? overrides.search : paySearch;
+    const fromVal = overrides?.dateFrom !== undefined ? overrides.dateFrom : payDateFrom;
+    const toVal = overrides?.dateTo !== undefined ? overrides.dateTo : payDateTo;
+
     const res = await api.admin.listPayments({
-      status: payStatus || undefined,
-      courseId: payCourseId || undefined,
-      search: paySearch || undefined,
-      dateFrom: payDateFrom || undefined,
-      dateTo: payDateTo || undefined,
+      status: statusVal || undefined,
+      courseId: courseVal || undefined,
+      packageId: packageVal || undefined,
+      paymentScope: scopeVal !== 'all' ? scopeVal : undefined,
+      search: searchVal || undefined,
+      dateFrom: fromVal || undefined,
+      dateTo: toVal || undefined,
     });
     setPayments(res.payments);
+  };
+
+  const jumpToMainRegistrations = (opts?: {
+    search?: string;
+    packageId?: string;
+    registrationScope?: 'all' | 'package' | 'course' | 'migrated';
+  }) => {
+    const nextSearch = opts?.search ?? '';
+    const nextPackageId = opts?.packageId ?? '';
+    const nextScope = opts?.registrationScope ?? 'all';
+    setRegSearch(nextSearch);
+    setRegPackageId(nextPackageId);
+    setRegScope(nextScope);
+    setRegCourseId('');
+    setRegPayStatus('');
+    setRegDateFrom('');
+    setRegDateTo('');
+    setSection('registrations');
+    void loadRegistrations({
+      search: nextSearch,
+      packageId: nextPackageId,
+      registrationScope: nextScope,
+      courseId: '',
+      paymentStatus: '',
+      dateFrom: '',
+      dateTo: '',
+    });
+  };
+
+  const jumpToMainPayments = (opts?: {
+    search?: string;
+    packageId?: string;
+    paymentScope?: 'all' | 'package' | 'course';
+  }) => {
+    const nextSearch = opts?.search ?? '';
+    const nextPackageId = opts?.packageId ?? '';
+    const nextScope = opts?.paymentScope ?? 'all';
+    setPaySearch(nextSearch);
+    setPayPackageId(nextPackageId);
+    setPayScope(nextScope);
+    setPayCourseId('');
+    setPayStatus('');
+    setPayDateFrom('');
+    setPayDateTo('');
+    setSection('payments');
+    void loadPayments({
+      search: nextSearch,
+      packageId: nextPackageId,
+      paymentScope: nextScope,
+      courseId: '',
+      status: '',
+      dateFrom: '',
+      dateTo: '',
+    });
   };
 
   const loadUsersFiltered = async (
@@ -491,13 +593,15 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const loadVerificationLogs = async (
     nextResult: PaymentVerificationResult | '' = verifResultFilter,
     nextCourseId: string = verifCourseId,
-    nextSearch: string = verifSearch
+    nextSearch: string = verifSearch,
+    nextPackageId: string = verifPackageId
   ) => {
     setLoadingVerifLogs(true);
     try {
       const res = await api.admin.listVerificationLogs({
         result: nextResult || undefined,
         courseId: nextCourseId || undefined,
+        packageId: nextPackageId || undefined,
         search: nextSearch || undefined,
       });
       setVerificationLogs(res.logs);
@@ -569,6 +673,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       verifRes,
       emailStatusRes,
       matSalesRes,
+      pkgRes,
     ] = await Promise.allSettled([
       api.admin.getOverview(),
       api.admin.listCourses(),
@@ -586,8 +691,24 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         search: userSearch || undefined,
         status: userStatusFilter || undefined,
       }),
-      api.admin.listRegistrations(),
-      api.admin.listPayments(),
+      api.admin.listRegistrations({
+        search: regSearch || undefined,
+        courseId: regCourseId || undefined,
+        packageId: regPackageId || undefined,
+        registrationScope: regScope !== 'all' ? regScope : undefined,
+        paymentStatus: regPayStatus || undefined,
+        dateFrom: regDateFrom || undefined,
+        dateTo: regDateTo || undefined,
+      }),
+      api.admin.listPayments({
+        status: payStatus || undefined,
+        courseId: payCourseId || undefined,
+        packageId: payPackageId || undefined,
+        paymentScope: payScope !== 'all' ? payScope : undefined,
+        search: paySearch || undefined,
+        dateFrom: payDateFrom || undefined,
+        dateTo: payDateTo || undefined,
+      }),
       api.admin.listNotifications({
         search: notifSearch || undefined,
         type: notifTypeFilter || undefined,
@@ -597,6 +718,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       api.admin.listVerificationLogs({
         result: verifResultFilter || undefined,
         courseId: verifCourseId || undefined,
+        packageId: verifPackageId || undefined,
         search: verifSearch || undefined,
       }),
       api.admin.getEmailStatus(false),
@@ -608,6 +730,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         dateFrom: matSalesDateFrom || undefined,
         dateTo: matSalesDateTo || undefined,
       }),
+      api.admin.packages.list(),
     ]);
 
     const errors: string[] = [];
@@ -671,6 +794,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
     if (matSalesRes.status === 'fulfilled') {
       setMaterialSalesReport(matSalesRes.value);
+    }
+
+    if (pkgRes.status === 'fulfilled') {
+      setPackages(pkgRes.value.packages);
     }
 
     if (errors.length > 0) {
@@ -853,6 +980,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       const url = api.admin.getRegistrationsExportUrl({
         search: regSearch || undefined,
         courseId: regCourseId || undefined,
+        packageId: regPackageId || undefined,
+        registrationScope: regScope !== 'all' ? regScope : undefined,
         paymentStatus: regPayStatus || undefined,
         dateFrom: regDateFrom || undefined,
         dateTo: regDateTo || undefined,
@@ -965,6 +1094,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       : undefined;
     setResolveStudentId(log.studentId || emailMatch || '');
     setResolveCourseId(log.courseId || '');
+    setResolvePackageId(log.packageId || '');
   };
 
   const handleRequeryLogLive = async (logId: string) => {
@@ -1021,7 +1151,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       const res = await api.admin.resolveVerificationLog(inspectingLog.id, {
         action,
         studentId: resolveStudentId || undefined,
-        courseId: resolveCourseId || undefined,
+        courseId: resolvePackageId ? undefined : resolveCourseId || undefined,
+        packageId: resolvePackageId || undefined,
         resolutionNote: resolveNote.trim(),
         reverifyLive: action === 'approve_activate',
       });
@@ -1969,7 +2100,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               {[
                 { label: 'Total Users', val: overview?.totalUsers ?? 0 },
                 { label: 'Courses', val: overview?.totalCourses ?? 0 },
-                { label: 'Active Registrations', val: overview?.totalActiveRegistrations ?? 0 },
+                {
+                  label: 'Active Registrations',
+                  val: overview?.totalActiveRegistrations ?? 0,
+                  sub: `${overview?.totalActivePackageRegistrations ?? 0} pkg · ${overview?.totalMigratedRegistrations ?? 0} migrated`,
+                },
                 { label: 'Successful Payments', val: overview?.totalSuccessfulPayments ?? 0 },
                 {
                   label: 'CBT Questions (Active)',
@@ -2009,7 +2144,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   Financial Settlement & Charge Reconciliation
                 </h3>
                 <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                  Per-Course Configured Pricing · Paystack Fees Absorbed by Acadet CBT
+                  Per-Course & Package Pricing · Paystack Fees Absorbed by Acadet CBT
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -2023,7 +2158,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </div>
                 <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#dce6f5] dark:border-slate-800 p-3.5">
                   <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                    Course Value Total
+                    Course & Package Value Total
                   </div>
                   <div className="text-lg font-extrabold text-[#0b337a] dark:text-blue-400 tabular-nums mt-0.5">
                     {formatCurrency(overview?.totalCourseValueNaira ?? 0, 'NGN')}
@@ -2047,6 +2182,98 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Course Packages & Student Migration Ledger Summary */}
+            <div className="rounded-xl border border-[#d6e4fa] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <PackageCheck className="w-4 h-4 text-[#0a58ed]" />
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#082252] dark:text-white">
+                      Course Packages &amp; Student Migration Ledger
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Unified tracking of bundle checkouts, historical paid-student migrations, and active CBT access grants.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSection('package_management')}
+                    className="px-3 py-1.5 rounded-lg border border-[#c6daf7] dark:border-slate-700 text-[#0b337a] dark:text-blue-300 text-xs font-extrabold hover:bg-[#eff5ff] dark:hover:bg-slate-800"
+                  >
+                    Manage Packages &amp; Migration
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToMainPayments({ paymentScope: 'package' })}
+                    className="px-3 py-1.5 rounded-lg bg-[#0b337a] hover:bg-[#072459] text-white text-xs font-extrabold"
+                  >
+                    Package Payments
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => jumpToMainRegistrations({ registrationScope: 'migrated' })}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold"
+                  >
+                    Migrated Records
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                    Active Packages
+                  </div>
+                  <div className="text-lg font-extrabold text-[#082252] dark:text-white tabular-nums mt-0.5">
+                    {overview?.activeRegistrationPackages ?? 0}
+                    <span className="text-xs font-semibold text-slate-400 ml-1">
+                      / {overview?.totalRegistrationPackages ?? 0}
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                    Package Registrations
+                  </div>
+                  <div className="text-lg font-extrabold text-[#0a58ed] dark:text-blue-400 tabular-nums mt-0.5">
+                    {overview?.totalActivePackageRegistrations ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                    Migrated (No Charge)
+                  </div>
+                  <div className="text-lg font-extrabold text-indigo-700 dark:text-indigo-400 tabular-nums mt-0.5">
+                    {overview?.totalMigratedRegistrations ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 p-3">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                    Package Revenue
+                  </div>
+                  <div className="text-lg font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
+                    {formatCurrency(overview?.totalPackageRevenueNaira ?? 0, 'NGN')}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 p-3 col-span-2 sm:col-span-1">
+                  <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                    Unlocked CBT Grants
+                  </div>
+                  <div className="text-lg font-extrabold text-[#0b337a] dark:text-blue-300 tabular-nums mt-0.5">
+                    {overview?.totalCbtAccessGrants ?? 0}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {isSuperAdmin && (
+              <SuperAdminStudentPasswordLookupCard
+                onOpenStudentProfile={(sid) => void openStudentProfile(sid)}
+              />
+            )}
           </div>
         )}
 
@@ -2614,35 +2841,96 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           <div className="space-y-4">
             <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/70 border border-[#d6e4fa] dark:border-slate-700 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-extrabold text-[#082252] dark:text-white">
-                  Course Registrations
-                </h3>
-                <button
-                  type="button"
-                  disabled={exportingCsv}
-                  onClick={handleExportRegistrationsCsv}
-                  className="px-3.5 py-2 rounded-lg bg-[#0b337a] hover:bg-[#072459] text-white text-xs font-extrabold flex items-center gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{exportingCsv ? 'Exporting...' : 'Export CSV'}</span>
-                </button>
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#082252] dark:text-white">
+                    Unified Course &amp; Package Registrations
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Includes single-course enrollments, registration package purchases, and verified historical student migrations.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(regSearch ||
+                    regCourseId ||
+                    regPackageId ||
+                    regScope !== 'all' ||
+                    regPayStatus ||
+                    regDateFrom ||
+                    regDateTo) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        jumpToMainRegistrations({
+                          search: '',
+                          packageId: '',
+                          registrationScope: 'all',
+                        })
+                      }
+                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      Clear Filters
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={exportingCsv}
+                    onClick={handleExportRegistrationsCsv}
+                    className="px-3.5 py-2 rounded-lg bg-[#0b337a] hover:bg-[#072459] text-white text-xs font-extrabold flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{exportingCsv ? 'Exporting...' : 'Export CSV'}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2.5">
                 <div className="relative lg:col-span-2">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={regSearch}
                     onChange={(e) => setRegSearch(e.target.value)}
-                    placeholder="Search reg code, name, email, or WhatsApp..."
+                    placeholder="Search reg code, name, email, ref, or batch ID..."
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
                   />
                 </div>
                 <select
+                  value={regScope}
+                  onChange={(e) => {
+                    const nextScope = e.target.value as 'all' | 'package' | 'course' | 'migrated';
+                    setRegScope(nextScope);
+                    void loadRegistrations({ registrationScope: nextScope });
+                  }}
+                  aria-label="Registration Scope"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Scopes</option>
+                  <option value="package">Package Payments</option>
+                  <option value="migrated">Migrated Students</option>
+                  <option value="course">Single Courses</option>
+                </select>
+                <select
+                  value={regPackageId}
+                  onChange={(e) => {
+                    const nextPkg = e.target.value;
+                    setRegPackageId(nextPkg);
+                    void loadRegistrations({ packageId: nextPkg });
+                  }}
+                  aria-label="Filter by Package"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
+                >
+                  <option value="">All Packages</option>
+                  {packages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <select
                   value={regCourseId}
                   onChange={(e) => setRegCourseId(e.target.value)}
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+                  aria-label="Filter by Course"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
                 >
                   <option value="">All Courses</option>
                   {courses.map((c) => (
@@ -2654,7 +2942,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 <select
                   value={regPayStatus}
                   onChange={(e) => setRegPayStatus(e.target.value as PaymentStatus | '')}
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+                  aria-label="Filter by Payment Status"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
                 >
                   <option value="">All Statuses</option>
                   <option value="successful">Successful</option>
@@ -2680,7 +2969,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   <button
                     type="button"
                     onClick={() => void loadRegistrations()}
-                    className="px-3 py-2 rounded-lg bg-[#0a58ed] text-white text-xs font-bold"
+                    className="px-3 py-2 rounded-lg bg-[#0a58ed] text-white text-xs font-bold shrink-0"
                   >
                     Filter
                   </button>
@@ -2695,9 +2984,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     <th className="px-4 py-3">Student Name</th>
                     <th className="px-4 py-3">Email</th>
                     <th className="px-4 py-3">WhatsApp Number</th>
-                    <th className="px-4 py-3">Course</th>
+                    <th className="px-4 py-3">Course / Package</th>
                     <th className="px-4 py-3">Amount</th>
-                    <th className="px-4 py-3">Payment Status</th>
+                    <th className="px-4 py-3">Status &amp; Source</th>
                     <th className="px-4 py-3">Registration Date</th>
                     <th className="px-4 py-3 text-right">Details</th>
                   </tr>
@@ -2706,7 +2995,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   {registrations.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                        No course registrations match the selected filters.
+                        No course or package registrations match the selected filters.
                       </td>
                     </tr>
                   ) : (
@@ -2720,6 +3009,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                           >
                             {r.studentName}
                           </button>
+                          {r.studentRegistrationCode && (
+                            <div className="font-mono text-[11px] font-semibold text-slate-500">
+                              {r.studentRegistrationCode}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
                           {r.studentEmail}
@@ -2727,11 +3021,51 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         <td className="px-4 py-3 text-xs font-bold tabular-nums text-slate-800 dark:text-slate-200">
                           {r.whatsappNumber || '—'}
                         </td>
-                        <td className="px-4 py-3 font-semibold">
-                          {r.courseCode} — {r.courseTitle}
+                        <td className="px-4 py-3">
+                          {r.registrationScope === 'package' ? (
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-[10px] font-extrabold uppercase">
+                                  Package
+                                </span>
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {r.packageName || r.courseTitle}
+                                </span>
+                              </div>
+                              {r.packageCourseCodes && r.packageCourseCodes.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {r.packageCourseCodes.map((code) => (
+                                    <span
+                                      key={code}
+                                      className="px-1.5 py-0.5 rounded bg-[#eff5ff] dark:bg-slate-800 text-[#0b337a] dark:text-blue-300 text-[10px] font-bold"
+                                    >
+                                      {code}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {r.migrationBatchId && (
+                                <div className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
+                                  Batch: {r.migrationBatchId}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="font-semibold">
+                              {r.courseCode} — {r.courseTitle}
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 font-extrabold tabular-nums">
-                          {r.activationSource === 'admin_manual' ? (
+                          {r.registrationSource === 'historical_migration' ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-xs font-extrabold">
+                              Migrated · No Charge
+                            </span>
+                          ) : r.registrationSource === 'manual_admin_grant' ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-[#0b337a] dark:text-blue-300 text-xs font-extrabold">
+                              Manual CBT Grant
+                            </span>
+                          ) : r.activationSource === 'admin_manual' ? (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-[#0b337a] dark:text-blue-300 text-xs font-extrabold">
                               Admin Activated
                             </span>
@@ -2742,11 +3076,23 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <StatusBadge status={r.paymentStatus} />
-                            {r.activationSource === 'admin_manual' && (
+                            {r.registrationSource === 'historical_migration' ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-300 text-[10px] font-extrabold">
+                                Migrated · Verified Legacy
+                              </span>
+                            ) : r.registrationSource === 'package_payment' ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[10px] font-extrabold">
+                                Package Payment
+                              </span>
+                            ) : r.registrationSource === 'manual_admin_grant' ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 border border-[#c6daf7] dark:border-blue-800 text-[#0b337a] dark:text-blue-300 text-[10px] font-extrabold">
+                                Manual CBT Grant
+                              </span>
+                            ) : r.activationSource === 'admin_manual' ? (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 border border-[#c6daf7] dark:border-blue-800 text-[#0b337a] dark:text-blue-300 text-[10px] font-extrabold">
                                 Admin Activated
                               </span>
-                            )}
+                            ) : null}
                           </div>
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
@@ -2922,24 +3268,79 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             </div>
 
             <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/70 border border-[#d6e4fa] dark:border-slate-700 p-4 space-y-3">
-              <h3 className="text-sm font-extrabold text-[#082252] dark:text-white">
-                Payment Records
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#082252] dark:text-white">
+                    Payment Records
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Unified Paystack transaction ledger across registration packages and individual courses.
+                  </p>
+                </div>
+                {(paySearch ||
+                  payStatus ||
+                  payCourseId ||
+                  payPackageId ||
+                  payScope !== 'all' ||
+                  payDateFrom ||
+                  payDateTo) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      jumpToMainPayments({ search: '', packageId: '', paymentScope: 'all' })
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    Clear Filters
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2.5">
                 <div className="relative lg:col-span-2">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={paySearch}
                     onChange={(e) => setPaySearch(e.target.value)}
-                    placeholder="Search student, email, or reference..."
+                    placeholder="Search student, email, package, or reference..."
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
                   />
                 </div>
                 <select
+                  value={payScope}
+                  onChange={(e) => {
+                    const nextScope = e.target.value as 'all' | 'package' | 'course';
+                    setPayScope(nextScope);
+                    void loadPayments({ paymentScope: nextScope });
+                  }}
+                  aria-label="Payment Scope"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
+                >
+                  <option value="all">All Transactions</option>
+                  <option value="package">Package Payments</option>
+                  <option value="course">Single Course Payments</option>
+                </select>
+                <select
+                  value={payPackageId}
+                  onChange={(e) => {
+                    const nextPkg = e.target.value;
+                    setPayPackageId(nextPkg);
+                    void loadPayments({ packageId: nextPkg });
+                  }}
+                  aria-label="Filter Payments by Package"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
+                >
+                  <option value="">All Packages</option>
+                  {packages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <select
                   value={payStatus}
                   onChange={(e) => setPayStatus(e.target.value as PaymentStatus | '')}
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
                 >
                   <option value="">All Statuses</option>
                   <option value="successful">Successful</option>
@@ -2950,7 +3351,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 <select
                   value={payCourseId}
                   onChange={(e) => setPayCourseId(e.target.value)}
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
                 >
                   <option value="">All Courses</option>
                   {courses.map((c) => (
@@ -2975,7 +3376,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   <button
                     type="button"
                     onClick={() => void loadPayments()}
-                    className="px-3 py-2 rounded-lg bg-[#0a58ed] text-white text-xs font-bold"
+                    className="px-3 py-2 rounded-lg bg-[#0a58ed] text-white text-xs font-bold shrink-0"
                   >
                     Filter
                   </button>
@@ -2988,7 +3389,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 <thead className="bg-slate-50 dark:bg-slate-800/70 text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                   <tr>
                     <th className="px-4 py-3">Student</th>
-                    <th className="px-4 py-3">Course</th>
+                    <th className="px-4 py-3">Course / Package</th>
                     <th className="px-4 py-3">Reference</th>
                     <th className="px-4 py-3">Total Charged</th>
                     <th className="px-4 py-3">Course Value</th>
@@ -3021,8 +3422,35 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="px-4 py-3 font-semibold">
-                          {p.courseCode} — {p.courseTitle}
+                        <td className="px-4 py-3">
+                          {p.paymentScope === 'package' ? (
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-[10px] font-extrabold uppercase">
+                                  Package
+                                </span>
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {p.packageName || p.courseTitle}
+                                </span>
+                              </div>
+                              {p.packageCourseCodes && p.packageCourseCodes.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {p.packageCourseCodes.map((code) => (
+                                    <span
+                                      key={code}
+                                      className="px-1.5 py-0.5 rounded bg-[#eff5ff] dark:bg-slate-800 text-[#0b337a] dark:text-blue-300 text-[10px] font-bold"
+                                    >
+                                      {code}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="font-semibold">
+                              {p.courseCode} — {p.courseTitle}
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs">{p.paymentReference}</td>
                         <td className="px-4 py-3 font-extrabold tabular-nums">
@@ -3190,7 +3618,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 })}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                 <div className="relative lg:col-span-2">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -3203,7 +3631,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         void loadVerificationLogs();
                       }
                     }}
-                    placeholder="Search reference, student name, email, or course..."
+                    placeholder="Search reference, student name, email, course, or package..."
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
                   />
                 </div>
@@ -3212,7 +3640,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   onChange={(e) => {
                     const nextVal = e.target.value as PaymentVerificationResult | '';
                     setVerifResultFilter(nextVal);
-                    void loadVerificationLogs(nextVal, verifCourseId, verifSearch);
+                    void loadVerificationLogs(nextVal, verifCourseId, verifSearch, verifPackageId);
                   }}
                   className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
                 >
@@ -3225,13 +3653,30 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   <option value="awaiting_admin_review">Awaiting Admin Review</option>
                   <option value="unauthorized_or_mismatch">Unauthorized / Mismatch</option>
                 </select>
+                <select
+                  value={verifPackageId}
+                  onChange={(e) => {
+                    const nextPkg = e.target.value;
+                    setVerifPackageId(nextPkg);
+                    void loadVerificationLogs(verifResultFilter, verifCourseId, verifSearch, nextPkg);
+                  }}
+                  aria-label="Filter Verification Logs by Package"
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="">All Packages</option>
+                  {packages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
                 <div className="flex gap-2">
                   <select
                     value={verifCourseId}
                     onChange={(e) => {
                       const nextCourse = e.target.value;
                       setVerifCourseId(nextCourse);
-                      void loadVerificationLogs(verifResultFilter, nextCourse, verifSearch);
+                      void loadVerificationLogs(verifResultFilter, nextCourse, verifSearch, verifPackageId);
                     }}
                     className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold"
                   >
@@ -3279,10 +3724,21 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                       </div>
 
                       <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Course:{' '}
-                        {log.courseCode
-                          ? `${log.courseCode} — ${log.courseTitle}`
-                          : 'Pending Course Assignment'}
+                        {log.packageId ? (
+                          <span>
+                            Package:{' '}
+                            <strong className="text-indigo-700 dark:text-indigo-300">
+                              {log.packageName || log.courseTitle}
+                            </strong>
+                          </span>
+                        ) : (
+                          <span>
+                            Course:{' '}
+                            {log.courseCode
+                              ? `${log.courseCode} — ${log.courseTitle}`
+                              : 'Pending Course/Package Assignment'}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/60 rounded-lg px-2.5 py-2">
@@ -3336,7 +3792,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                       <tr>
                         <th className="px-3.5 py-2.5">Student Name</th>
                         <th className="px-3.5 py-2.5">Payment Reference</th>
-                        <th className="px-3.5 py-2.5">Course</th>
+                        <th className="px-3.5 py-2.5">Course / Package</th>
                         <th className="px-3.5 py-2.5">Verification Date</th>
                         <th className="px-3.5 py-2.5">Verification Result</th>
                         <th className="px-3.5 py-2.5">Payment Status</th>
@@ -3371,7 +3827,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                             </div>
                           </td>
                           <td className="px-3.5 py-2.5 text-xs font-semibold">
-                            {log.courseCode ? (
+                            {log.packageId ? (
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-[10px] font-extrabold uppercase">
+                                  Package
+                                </span>
+                                <span>{log.packageName || log.courseTitle}</span>
+                              </span>
+                            ) : log.courseCode ? (
                               <span>
                                 {log.courseCode} — {log.courseTitle}
                               </span>
@@ -5078,6 +5541,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         {/* USERS & STUDENT LIFECYCLE MANAGEMENT */}
         {section === 'users' && (
           <div className="space-y-3.5">
+            {isSuperAdmin && (
+              <SuperAdminStudentPasswordLookupCard
+                onOpenStudentProfile={(sid) => void openStudentProfile(sid)}
+              />
+            )}
+
             <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/70 border border-[#d6e4fa] dark:border-slate-700 p-3.5 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -5786,11 +6255,15 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       {/* Registration Details Modal */}
       {selectedReg && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[1px]">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
             <div className="bg-[#0b337a] text-white px-5 py-3.5 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <BookCheck className="w-5 h-5" />
-                <h3 className="text-base font-extrabold">Registration Details</h3>
+                <h3 className="text-base font-extrabold">
+                  {selectedReg.registrationScope === 'package'
+                    ? 'Package Registration Details'
+                    : 'Registration Details'}
+                </h3>
               </div>
               <button
                 type="button"
@@ -5800,7 +6273,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-4 space-y-2 text-sm">
+            <div className="p-4 space-y-2.5 text-sm">
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Student Name</span>
                 <span className="font-bold">{selectedReg.studentName}</span>
@@ -5824,27 +6297,73 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </div>
               )}
               <div className="flex justify-between gap-2">
-                <span className="text-slate-500">Course</span>
+                <span className="text-slate-500">
+                  {selectedReg.registrationScope === 'package' ? 'Package' : 'Course'}
+                </span>
                 <span className="font-bold text-right">
-                  {selectedReg.courseCode} — {selectedReg.courseTitle}
+                  {selectedReg.registrationScope === 'package'
+                    ? selectedReg.packageName || selectedReg.courseTitle
+                    : `${selectedReg.courseCode} — ${selectedReg.courseTitle}`}
                 </span>
               </div>
+              {selectedReg.packageCourseCodes && selectedReg.packageCourseCodes.length > 0 && (
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-slate-500 shrink-0">Included CBT Courses</span>
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {selectedReg.packageCourseCodes.map((code) => (
+                      <span
+                        key={code}
+                        className="px-2 py-0.5 rounded bg-[#eff5ff] dark:bg-slate-800 text-[#0b337a] dark:text-blue-300 text-xs font-extrabold"
+                      >
+                        {code}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {selectedReg.migrationBatchId && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Migration Batch ID</span>
+                  <span className="font-mono text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                    {selectedReg.migrationBatchId}
+                  </span>
+                </div>
+              )}
+              {selectedReg.linkedHistoricalReferences && (
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-slate-500 shrink-0">Linked Legacy Proofs</span>
+                  <span className="font-mono text-[11px] text-right text-slate-700 dark:text-slate-300 break-all">
+                    {selectedReg.linkedHistoricalReferences}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Amount / Authorization</span>
                 <span className="font-extrabold tabular-nums">
-                  {selectedReg.activationSource === 'admin_manual'
-                    ? 'Admin Activated (No Paystack charge)'
-                    : formatCurrency(selectedReg.amount, selectedReg.currency)}
+                  {selectedReg.registrationSource === 'historical_migration'
+                    ? 'Migrated (Verified Legacy Payment · No Extra Charge)'
+                    : selectedReg.registrationSource === 'manual_admin_grant'
+                      ? 'Manual CBT Access Grant (No Paystack charge)'
+                      : selectedReg.activationSource === 'admin_manual'
+                        ? 'Admin Activated (No Paystack charge)'
+                        : formatCurrency(selectedReg.amount, selectedReg.currency)}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Reference</span>
-                <span className="font-mono text-xs">{selectedReg.paymentReference}</span>
+                <span className="font-mono text-xs break-all text-right">
+                  {selectedReg.paymentReference}
+                </span>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500">Payment Status</span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
                   <StatusBadge status={selectedReg.paymentStatus} />
+                  {selectedReg.registrationSource === 'historical_migration' && (
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-300 text-[11px] font-extrabold">
+                      Migrated
+                    </span>
+                  )}
                   {selectedReg.activationSource === 'admin_manual' && (
                     <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-[#c6daf7] dark:border-blue-800 text-[#0b337a] dark:text-blue-300 text-[11px] font-extrabold">
                       Admin Activated
@@ -5858,6 +6377,47 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   {new Date(selectedReg.registeredAt).toLocaleString()}
                 </span>
               </div>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                {selectedReg.paymentId && selectedReg.paymentStatus === 'successful' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleOpenAdminReceipt(selectedReg.paymentId!)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>View Receipt</span>
+                  </button>
+                )}
+                {selectedReg.paymentId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ref = selectedReg.paymentReference;
+                      const scope =
+                        selectedReg.registrationScope === 'package' ? 'package' : 'course';
+                      setSelectedReg(null);
+                      jumpToMainPayments({ search: ref, paymentScope: scope });
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold inline-flex items-center gap-1"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Inspect in Payments</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sid = selectedReg.studentId;
+                    setSelectedReg(null);
+                    void openStudentProfile(sid);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Open Student Profile
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -5870,7 +6430,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             <div className="bg-[#0b337a] text-white px-5 py-3.5 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <CreditCard className="w-5 h-5" />
-                <h3 className="text-base font-extrabold">Transaction Details</h3>
+                <h3 className="text-base font-extrabold">
+                  {selectedPayment.paymentScope === 'package'
+                    ? 'Package Transaction Details'
+                    : 'Transaction Details'}
+                </h3>
               </div>
               <button
                 type="button"
@@ -5894,15 +6458,32 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     {selectedPayment.whatsappNumber || '—'}
                   </span>
                 </div>
-                <div>
-                  <span className="text-slate-500 block">Course</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {selectedPayment.courseCode} — {selectedPayment.courseTitle}
+                <div className="col-span-2 sm:col-span-1">
+                  <span className="text-slate-500 block">
+                    {selectedPayment.paymentScope === 'package' ? 'Registration Package' : 'Course'}
                   </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {selectedPayment.paymentScope === 'package'
+                      ? selectedPayment.packageName || selectedPayment.courseTitle
+                      : `${selectedPayment.courseCode} — ${selectedPayment.courseTitle}`}
+                  </span>
+                  {selectedPayment.packageCourseCodes &&
+                    selectedPayment.packageCourseCodes.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {selectedPayment.packageCourseCodes.map((code) => (
+                          <span
+                            key={code}
+                            className="px-1.5 py-0.5 rounded bg-[#eff5ff] dark:bg-slate-800 text-[#0b337a] dark:text-blue-300 text-[10px] font-bold"
+                          >
+                            {code}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                 </div>
                 <div>
                   <span className="text-slate-500 block">Reference</span>
-                  <span className="font-mono font-semibold">
+                  <span className="font-mono font-semibold break-all">
                     {selectedPayment.paymentReference}
                   </span>
                 </div>
@@ -5916,7 +6497,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Course Value</span>
+                  <span className="text-slate-500 block">
+                    {selectedPayment.paymentScope === 'package' ? 'Package Value' : 'Course Value'}
+                  </span>
                   <span className="font-bold tabular-nums">
                     {formatCurrency(selectedPayment.courseValue ?? 2300, selectedPayment.currency)}
                   </span>
@@ -5977,6 +6560,25 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               </div>
 
               <div className="flex flex-wrap justify-end gap-2.5 pt-1">
+                {selectedPayment.paymentScope === 'package' && selectedPayment.packageId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pkgId = selectedPayment.packageId!;
+                      const ref = selectedPayment.paymentReference;
+                      setSelectedPayment(null);
+                      jumpToMainRegistrations({
+                        packageId: pkgId,
+                        search: ref,
+                        registrationScope: 'package',
+                      });
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-[#c6daf7] dark:border-slate-700 text-[#0b337a] dark:text-blue-300 text-xs font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    <span>Open Package Registrations</span>
+                  </button>
+                )}
                 {selectedPayment.paymentStatus === 'successful' && (
                   <button
                     type="button"
@@ -6137,13 +6739,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 inspectingLog.verificationResult === 'awaiting_admin_review') && (
                 <div className="rounded-xl border border-[#c6daf7] dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 p-3.5 space-y-3">
                   <div className="text-xs font-extrabold text-[#082252] dark:text-white">
-                    Administrator Controlled Review &amp; Course Activation
+                    Administrator Controlled Review &amp; Course / Package Activation
                   </div>
                   <div className="rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
-                    Strict Rule: Course activation requires Paystack live status = SUCCESS, valid NGN amount, non-reused Gateway Transaction ID, and both matched Student &amp; Course. Unverified payments cannot be activated.
+                    Strict Rule: Activation requires Paystack live status = SUCCESS, valid NGN amount, non-reused Gateway Transaction ID, a matched Student, and either a Single Course or a Registration Package. Unverified payments cannot be activated.
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                         Student Account
@@ -6163,12 +6765,37 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Course to Activate
+                        Registration Package
+                      </label>
+                      <select
+                        value={resolvePackageId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setResolvePackageId(val);
+                          if (val) setResolveCourseId('');
+                        }}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
+                      >
+                        <option value="">None (Single Course)</option>
+                        {packages.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Single Course to Activate
                       </label>
                       <select
                         value={resolveCourseId}
-                        onChange={(e) => setResolveCourseId(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold"
+                        disabled={Boolean(resolvePackageId)}
+                        onChange={(e) => {
+                          setResolveCourseId(e.target.value);
+                          if (e.target.value) setResolvePackageId('');
+                        }}
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold disabled:opacity-50"
                       >
                         <option value="">Select Course...</option>
                         {courses.map((c) => (
@@ -6208,13 +6835,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         busy ||
                         inspectingLog.paystackStatus?.toLowerCase() !== 'success' ||
                         !resolveStudentId ||
-                        !resolveCourseId ||
+                        (!resolveCourseId && !resolvePackageId) ||
                         resolveNote.trim().length < 3
                       }
                       onClick={() => void handleResolveVerificationLog('approve_activate')}
                       className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold"
                     >
-                      Confirm Verified Payment &amp; Activate Course
+                      Confirm Verified Payment &amp; Activate{' '}
+                      {resolvePackageId ? 'Package' : 'Course'}
                     </button>
                   </div>
                 </div>
@@ -6418,6 +7046,91 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </div>
               </div>
 
+              {/* Package Registrations & Migration Access */}
+              {studentProfile.packageRegistrations &&
+                studentProfile.packageRegistrations.length > 0 && (
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-extrabold text-[#082252] dark:text-white mb-2">
+                      Package Registrations &amp; Migration Access (
+                      {studentProfile.packageRegistrations.length})
+                    </h4>
+                    <div className="space-y-2">
+                      {studentProfile.packageRegistrations.map((pr) => (
+                        <div
+                          key={pr.id}
+                          className="rounded-xl border border-[#dce6f5] dark:border-slate-800 bg-[#eff5ff]/50 dark:bg-slate-800/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-extrabold text-[#082252] dark:text-white">
+                                {pr.packageName}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                  pr.registrationSource === 'historical_migration'
+                                    ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300'
+                                    : pr.registrationSource === 'manual_admin_grant'
+                                      ? 'bg-blue-100 dark:bg-blue-950/60 text-[#0b337a] dark:text-blue-300'
+                                      : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                }`}
+                              >
+                                {pr.registrationSource === 'historical_migration'
+                                  ? 'Migrated (No Extra Payment)'
+                                  : pr.registrationSource === 'manual_admin_grant'
+                                    ? 'Manual Admin Grant'
+                                    : 'Paid via Paystack'}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {pr.courseCodes.map((code) => (
+                                <span
+                                  key={code}
+                                  className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-[#dce6f5] dark:border-slate-700 text-[10px] font-bold text-[#0b337a] dark:text-blue-300"
+                                >
+                                  {code}
+                                </span>
+                              ))}
+                            </div>
+                            {pr.migrationBatchId && (
+                              <div className="font-mono text-[11px] text-indigo-700 dark:text-indigo-300">
+                                Migration Batch: {pr.migrationBatchId}
+                              </div>
+                            )}
+                            {pr.paymentReference && (
+                              <div className="font-mono text-[11px] text-slate-500">
+                                Ref: {pr.paymentReference}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0 space-y-1">
+                            <div className="font-extrabold tabular-nums">
+                              {pr.registrationSource === 'historical_migration'
+                                ? 'No Extra Charge'
+                                : formatCurrency(pr.amountPaid ?? pr.packagePrice, pr.currency)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {new Date(pr.registeredAt).toLocaleDateString()}
+                            </div>
+                            {pr.paymentReference && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const ref = pr.paymentReference!;
+                                  setStudentProfile(null);
+                                  jumpToMainPayments({ search: ref, paymentScope: 'package' });
+                                }}
+                                className="px-2 py-1 rounded border border-[#c6daf7] dark:border-slate-700 text-[11px] font-bold text-[#0b337a] dark:text-blue-300 hover:bg-white dark:hover:bg-slate-800"
+                              >
+                                View in Payments
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               {/* Per-Course Checklist */}
               <div>
                 <h4 className="text-xs sm:text-sm font-extrabold text-[#082252] dark:text-white mb-2">
@@ -6434,13 +7147,32 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                           {cs.code} — {cs.title}
                         </span>
                         <span className="text-xs text-slate-500 ml-2 tabular-nums">
-                          {cs.activationSource === 'admin_manual'
-                            ? '(Admin Activated)'
-                            : `(${formatCurrency(cs.amountPaid ?? cs.registrationFee, cs.currency)})`}
+                          {cs.accessSource === 'historical_migration'
+                            ? '(Migrated)'
+                            : cs.accessSource === 'manual_admin_grant'
+                              ? '(Manual Grant)'
+                              : cs.activationSource === 'admin_manual'
+                                ? '(Admin Activated)'
+                                : `(${formatCurrency(cs.amountPaid ?? cs.registrationFee, cs.currency)})`}
                         </span>
                       </div>
                       {cs.isRegistered ? (
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                          {cs.packageName && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-300 text-[11px] font-bold">
+                              {cs.packageName}
+                            </span>
+                          )}
+                          {cs.accessSource === 'historical_migration' && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-[11px] font-extrabold">
+                              Migrated
+                            </span>
+                          )}
+                          {cs.accessSource === 'manual_admin_grant' && (
+                            <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-[#c6daf7] dark:border-blue-800 text-[#0b337a] dark:text-blue-300 text-[11px] font-extrabold">
+                              Manual Grant
+                            </span>
+                          )}
                           {cs.activationSource === 'admin_manual' && (
                             <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-[#c6daf7] dark:border-blue-800 text-[#0b337a] dark:text-blue-300 text-[11px] font-extrabold">
                               Admin Activated
@@ -6476,7 +7208,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-50 dark:bg-slate-800/70 font-extrabold uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
                         <tr>
-                          <th className="px-3 py-2">Course</th>
+                          <th className="px-3 py-2">Course / Package</th>
                           <th className="px-3 py-2">Reference</th>
                           <th className="px-3 py-2">Amount</th>
                           <th className="px-3 py-2">Status</th>
@@ -6487,7 +7219,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         {studentProfile.payments.map((p) => (
                           <tr key={p.id}>
                             <td className="px-3 py-2 font-bold">
-                              {p.courseCode} — {p.courseTitle}
+                              {p.paymentScope === 'package' ? (
+                                <span className="inline-flex flex-wrap items-center gap-1">
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-[10px] font-extrabold uppercase">
+                                    Package
+                                  </span>
+                                  <span>{p.packageName || p.courseTitle}</span>
+                                </span>
+                              ) : (
+                                `${p.courseCode} — ${p.courseTitle}`
+                              )}
                             </td>
                             <td className="px-3 py-2 font-mono">{p.paymentReference}</td>
                             <td className="px-3 py-2 font-extrabold tabular-nums">
@@ -6565,6 +7306,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           onUpdated={async () => {
             await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
           }}
+          onOpenMainPayments={jumpToMainPayments}
+          onOpenMainRegistrations={jumpToMainRegistrations}
+          onOpenStudentProfile={(sid) => void openStudentProfile(sid)}
         />
       )}
 

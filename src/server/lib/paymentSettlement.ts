@@ -1880,6 +1880,7 @@ export async function resolveAdminVerificationLog(params: {
   action: 'approve_activate' | 'reject';
   studentId?: string;
   courseId?: string;
+  packageId?: string;
   resolutionNote: string;
   adminUserId: string;
   ipAddress?: string;
@@ -1899,6 +1900,7 @@ export async function resolveAdminVerificationLog(params: {
     student_id: string | null;
     payment_id: string | null;
     course_id: string | null;
+    package_id: string | null;
     payment_reference: string;
     verification_result: string;
     paystack_status: string | null;
@@ -1907,7 +1909,7 @@ export async function resolveAdminVerificationLog(params: {
     paystack_payload: Record<string, unknown> | null;
   }>(
     `SELECT
-       id, student_id, payment_id, course_id, payment_reference,
+       id, student_id, payment_id, course_id, package_id, payment_reference,
        verification_result, paystack_status, paystack_amount_kobo, paystack_currency, paystack_payload
      FROM payment_verification_logs
      WHERE id = $1
@@ -1949,7 +1951,7 @@ export async function resolveAdminVerificationLog(params: {
       logId: logRow.id,
       verificationResult: 'failed',
       outcome: null,
-      message: 'Verification case marked as rejected. No course access was granted.',
+      message: 'Verification case marked as rejected. No course or package access was granted.',
     };
   }
 
@@ -1965,51 +1967,37 @@ export async function resolveAdminVerificationLog(params: {
 
   if (!paystackData || String(paystackData.status || '').toLowerCase() !== 'success') {
     throw new PaymentValidationError(
-      'Cannot activate course: Paystack has not verified this transaction as successful.',
+      'Cannot activate access: Paystack has not verified this transaction as successful.',
       400
     );
   }
 
   if (String(paystackData.currency || '').toUpperCase() !== STANDARD_CURRENCY) {
     throw new PaymentValidationError(
-      'Cannot activate course: Paystack transaction currency is not NGN.',
+      'Cannot activate access: Paystack transaction currency is not NGN.',
       400
     );
   }
 
   const targetStudentId = params.studentId || logRow.student_id;
-  const targetCourseId = params.courseId || logRow.course_id;
-  if (!targetStudentId || !targetCourseId) {
+  const targetPackageId =
+    params.packageId || (!params.courseId ? logRow.package_id : null) || null;
+  const targetCourseId = targetPackageId ? null : params.courseId || logRow.course_id || null;
+
+  if (!targetStudentId || (!targetCourseId && !targetPackageId)) {
     throw new PaymentValidationError(
-      'Both a verified student account and target course must be selected to resolve this review.',
+      'Both a verified student account and target course or package must be selected to resolve this review.',
       400
     );
   }
 
-  const [studentRes, courseRes] = await Promise.all([
-    pool.query<{ id: string; whatsapp_number: string | null }>(
-      `SELECT id, whatsapp_number FROM users WHERE id = $1 LIMIT 1`,
-      [targetStudentId]
-    ),
-    pool.query<{
-      id: string;
-      code: string;
-      title: string;
-      course_value: string;
-      registration_fee: string;
-      currency: string;
-    }>(
-      `SELECT id, code, title, course_value::text, registration_fee::text, currency
-       FROM courses WHERE id = $1 AND is_active = TRUE LIMIT 1`,
-      [targetCourseId]
-    ),
-  ]);
+  const studentRes = await pool.query<{ id: string; whatsapp_number: string | null }>(
+    `SELECT id, whatsapp_number FROM users WHERE id = $1 LIMIT 1`,
+    [targetStudentId]
+  );
 
   if (!studentRes.rows[0]) {
     throw new PaymentValidationError('Selected student account does not exist.', 404);
-  }
-  if (!courseRes.rows[0]) {
-    throw new PaymentValidationError('Selected course does not exist or is inactive.', 404);
   }
 
   // Guard against reusing an already-used Paystack transaction ID on another registration
@@ -2032,57 +2020,138 @@ export async function resolveAdminVerificationLog(params: {
     }
   }
 
-  // Ensure a payment row exists for this reference before calling unified settlePaystackTransaction
   const existingPay = await pool.query<{ id: string; student_id: string | null }>(
     `SELECT id, student_id FROM payments WHERE payment_reference = $1 LIMIT 1`,
     [logRow.payment_reference]
   );
 
-  if (existingPay.rows[0] && existingPay.rows[0].student_id && existingPay.rows[0].student_id !== targetStudentId) {
+  if (
+    existingPay.rows[0] &&
+    existingPay.rows[0].student_id &&
+    existingPay.rows[0].student_id !== targetStudentId
+  ) {
     throw new PaymentValidationError(
       'Payment reference is already bound to a different student account.',
       409
     );
   }
 
-  if (!existingPay.rows[0]) {
-    const resolvedCourse = courseRes.rows[0];
-    const resolvedCourseValue = Number(resolvedCourse.course_value || COURSE_VALUE_NAIRA).toFixed(2);
-    const resolvedRegistrationFee = Number(
-      resolvedCourse.registration_fee || TOTAL_STUDENT_PAYABLE_NAIRA
-    ).toFixed(2);
-    const resolvedCurrency = String(resolvedCourse.currency || STANDARD_CURRENCY).toUpperCase();
+  let activatedLabel = '';
+  let settlementMetadata: Record<string, unknown>;
 
-    await pool.query(
-      `INSERT INTO payments (
-         student_id, course_id, payment_reference, gateway, whatsapp_number,
-         course_value, total_amount_charged, amount, currency,
-         reconciliation_status, fee_absorbed_by, payment_status
-       )
-       VALUES ($1, $2, $3, 'paystack', $4, $5, $6, $7, $8, 'pending', $9, 'pending')
-       ON CONFLICT (payment_reference) DO NOTHING`,
-      [
-        targetStudentId,
-        targetCourseId,
-        logRow.payment_reference,
-        studentRes.rows[0].whatsapp_number,
-        resolvedCourseValue,
-        resolvedRegistrationFee,
-        resolvedRegistrationFee,
-        resolvedCurrency,
-        FEE_ABSORBER_LABEL,
-      ]
+  if (targetPackageId) {
+    const pkgRes = await pool.query<{
+      id: string;
+      name: string;
+      price: string;
+      currency: string;
+      status: string;
+    }>(
+      `SELECT id, name, price::text, currency, status
+       FROM registration_packages
+       WHERE id = $1
+       LIMIT 1`,
+      [targetPackageId]
     );
-  }
+    const resolvedPkg = pkgRes.rows[0];
+    if (!resolvedPkg) {
+      throw new PaymentValidationError('Selected registration package does not exist.', 404);
+    }
+    activatedLabel = resolvedPkg.name;
 
-  // Strip conflicting metadata IDs only after authorized admin explicitly matched student+course
-  const verifiedPayloadForSettlement: PaystackVerifyData = {
-    ...paystackData,
-    metadata: {
+    if (!existingPay.rows[0]) {
+      const resolvedPkgPrice = Number(resolvedPkg.price).toFixed(2);
+      const resolvedCurrency = String(resolvedPkg.currency || STANDARD_CURRENCY).toUpperCase();
+
+      await pool.query(
+        `INSERT INTO payments (
+           student_id, course_id, package_id, payment_scope, payment_reference, gateway, whatsapp_number,
+           course_value, total_amount_charged, amount, currency,
+           reconciliation_status, fee_absorbed_by, payment_status
+         )
+         VALUES ($1, NULL, $2, 'package', $3, 'paystack', $4, $5, $6, $7, $8, 'pending', $9, 'pending')
+         ON CONFLICT (payment_reference) DO NOTHING`,
+        [
+          targetStudentId,
+          targetPackageId,
+          logRow.payment_reference,
+          studentRes.rows[0].whatsapp_number,
+          resolvedPkgPrice,
+          resolvedPkgPrice,
+          resolvedPkgPrice,
+          resolvedCurrency,
+          FEE_ABSORBER_LABEL,
+        ]
+      );
+    }
+
+    settlementMetadata = {
       ...(paystackData.metadata || {}),
+      payment_scope: 'package',
+      student_id: targetStudentId,
+      package_id: targetPackageId,
+    };
+  } else {
+    const courseRes = await pool.query<{
+      id: string;
+      code: string;
+      title: string;
+      course_value: string;
+      registration_fee: string;
+      currency: string;
+    }>(
+      `SELECT id, code, title, course_value::text, registration_fee::text, currency
+       FROM courses WHERE id = $1 AND is_active = TRUE LIMIT 1`,
+      [targetCourseId]
+    );
+
+    const resolvedCourse = courseRes.rows[0];
+    if (!resolvedCourse) {
+      throw new PaymentValidationError('Selected course does not exist or is inactive.', 404);
+    }
+    activatedLabel = resolvedCourse.code;
+
+    if (!existingPay.rows[0]) {
+      const resolvedCourseValue = Number(resolvedCourse.course_value || COURSE_VALUE_NAIRA).toFixed(2);
+      const resolvedRegistrationFee = Number(
+        resolvedCourse.registration_fee || TOTAL_STUDENT_PAYABLE_NAIRA
+      ).toFixed(2);
+      const resolvedCurrency = String(resolvedCourse.currency || STANDARD_CURRENCY).toUpperCase();
+
+      await pool.query(
+        `INSERT INTO payments (
+           student_id, course_id, payment_scope, payment_reference, gateway, whatsapp_number,
+           course_value, total_amount_charged, amount, currency,
+           reconciliation_status, fee_absorbed_by, payment_status
+         )
+         VALUES ($1, $2, 'course', $3, 'paystack', $4, $5, $6, $7, $8, 'pending', $9, 'pending')
+         ON CONFLICT (payment_reference) DO NOTHING`,
+        [
+          targetStudentId,
+          targetCourseId,
+          logRow.payment_reference,
+          studentRes.rows[0].whatsapp_number,
+          resolvedCourseValue,
+          resolvedRegistrationFee,
+          resolvedRegistrationFee,
+          resolvedCurrency,
+          FEE_ABSORBER_LABEL,
+        ]
+      );
+    }
+
+    settlementMetadata = {
+      ...(paystackData.metadata || {}),
+      payment_scope: 'course',
       student_id: targetStudentId,
       course_id: targetCourseId,
-    },
+    };
+  }
+
+  // Strip conflicting metadata IDs only after authorized admin explicitly matched student + target
+  const verifiedPayloadForSettlement: PaystackVerifyData = {
+    ...paystackData,
+    metadata: settlementMetadata,
   };
 
   const outcome = await settlePaystackTransaction({
@@ -2097,17 +2166,18 @@ export async function resolveAdminVerificationLog(params: {
      SET student_id = $2,
          payment_id = $3,
          course_id = $4,
-         verification_result = $5,
-         payment_status = $6,
-         registration_status = $7,
-         paystack_status = $8,
-         paystack_amount_kobo = $9,
-         paystack_currency = $10,
-         paystack_transaction_id = $11,
-         paystack_payload = $12::jsonb,
-         resolved_by = $13,
+         package_id = $5,
+         verification_result = $6,
+         payment_status = $7,
+         registration_status = $8,
+         paystack_status = $9,
+         paystack_amount_kobo = $10,
+         paystack_currency = $11,
+         paystack_transaction_id = $12,
+         paystack_payload = $13::jsonb,
+         resolved_by = $14,
          resolved_at = NOW(),
-         resolution_note = $14,
+         resolution_note = $15,
          updated_at = NOW()
      WHERE id = $1`,
     [
@@ -2115,6 +2185,7 @@ export async function resolveAdminVerificationLog(params: {
       targetStudentId,
       outcome.payment?.id || null,
       targetCourseId,
+      targetPackageId,
       outcome.unlocked ? 'successful' : 'awaiting_admin_review',
       outcome.paymentStatus,
       outcome.unlocked ? 'active' : 'not_activated',
@@ -2137,6 +2208,7 @@ export async function resolveAdminVerificationLog(params: {
       paymentReference: logRow.payment_reference,
       targetStudentId,
       targetCourseId,
+      targetPackageId,
       unlocked: outcome.unlocked,
       resolutionNote: params.resolutionNote,
     },
@@ -2148,7 +2220,7 @@ export async function resolveAdminVerificationLog(params: {
     verificationResult: outcome.unlocked ? 'successful' : 'awaiting_admin_review',
     outcome,
     message: outcome.unlocked
-      ? `Verified Paystack payment matched and ${courseRes.rows[0].code} activated for student.`
+      ? `Verified Paystack payment matched and ${activatedLabel} activated for student.`
       : outcome.message,
   };
 }

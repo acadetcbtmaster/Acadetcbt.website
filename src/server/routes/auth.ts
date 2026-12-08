@@ -27,6 +27,7 @@ import {
 } from '../lib/emailAuth.js';
 import { generateUniqueRegistrationCode } from '../lib/gst111.js';
 import { sanitizeUser, signAuthToken } from '../lib/jwt.js';
+import { encryptStudentCredential } from '../lib/studentCredentials.js';
 import {
   AUTH_COOKIE_NAME,
   handleApiError,
@@ -124,6 +125,7 @@ router.post('/register', requireDb, async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(parsed.password, 12);
+    const encryptedPassword = encryptStudentCredential(parsed.password);
     const registrationCode = await generateUniqueRegistrationCode();
     const [created] = await db
       .insert(users)
@@ -133,6 +135,7 @@ router.post('/register', requireDb, async (req, res) => {
         username: normalizedUsername,
         registrationCode,
         passwordHash,
+        encryptedPassword,
         role: 'student',
         examTarget: parsed.examTarget || 'Acadet CBT Examination',
         isActive: true,
@@ -237,6 +240,20 @@ router.post('/login', requireDb, async (req, res) => {
     if (!passwordMatches) {
       res.status(401).json({ error: 'Invalid email/username or password.' });
       return;
+    }
+
+    if (found.role === 'student' && !found.encryptedPassword) {
+      try {
+        await db
+          .update(users)
+          .set({
+            encryptedPassword: encryptStudentCredential(parsed.password),
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, found.id));
+      } catch {
+        // Non-fatal vault backfill failure must not block student login
+      }
     }
 
     const safeUser = sanitizeUser(found);

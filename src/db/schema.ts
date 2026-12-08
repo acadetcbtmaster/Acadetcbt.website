@@ -51,6 +51,7 @@ export const users = pgTable(
     username: text('username').notNull(),
     registrationCode: text('registration_code'),
     passwordHash: text('password_hash').notNull(),
+    encryptedPassword: text('encrypted_password'),
     role: text('role').notNull().default('student'),
     examTarget: text('exam_target').notNull().default('Acadet CBT Examination'),
     whatsappNumber: text('whatsapp_number'),
@@ -1533,7 +1534,7 @@ export const studentMigrationLogs = pgTable(
   (table) => [
     index('student_migration_logs_created_idx').on(table.createdAt),
     index('student_migration_logs_package_idx').on(table.packageId, table.createdAt),
-    check('student_migration_logs_mode_check', sql`${table.matchMode} IN ('any', 'all')`),
+    check('student_migration_logs_mode_check', sql`${table.matchMode} IN ('any', 'all', 'edit', 'merge')`),
   ]
 );
 

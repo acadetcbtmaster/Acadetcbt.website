@@ -2,13 +2,17 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   createRegistrationPackage,
+  editMigratedStudentPackage,
   findExistingPaidStudentsForMigration,
   getAdminRegistrationReports,
+  getStudentMigrationDetails,
   grantManualCbtAccessByAdmin,
   grantMigrationAccessWithoutPayment,
   listAdminRegistrationPackages,
   listStudentMigrationLogs,
+  mergeMigratedPackagesOrStudents,
   PackageValidationError,
+  previewMergeMigratedPackages,
   updateRegistrationPackage,
 } from '../lib/coursePackages.js';
 import { handleApiError, requireAuth, requireRole } from '../middleware/auth.js';
@@ -52,6 +56,29 @@ const migrationGrantSchema = z.object({
     .min(1, 'Select at least one historical CBT course'),
   matchMode: z.enum(['any', 'all']).default('any'),
   studentIds: z.array(z.string().uuid()).optional(),
+});
+
+const editStudentMigrationSchema = z.object({
+  targetPackageId: z.string().uuid('Invalid package ID').nullable().optional(),
+  revokePackageIds: z.array(z.string().uuid('Invalid package ID')).optional(),
+  unlockedCourseIds: z.array(z.string().uuid('Invalid course ID')),
+  note: z.string().trim().max(400).optional(),
+});
+
+const mergeMigrationPreviewSchema = z.object({
+  sourcePackageIds: z
+    .array(z.string().uuid('Invalid source package ID'))
+    .min(1, 'Select at least one source package to merge from'),
+  targetPackageId: z.string().uuid('Valid target registration package is required'),
+  studentIds: z.array(z.string().uuid('Invalid student ID')).optional(),
+  extraCourseIds: z.array(z.string().uuid('Invalid course ID')).optional(),
+  includeTargetPackageCourses: z.boolean().optional(),
+  includeSourceStudentGrants: z.boolean().optional(),
+});
+
+const mergeMigrationExecuteSchema = mergeMigrationPreviewSchema.extend({
+  revokeSourcePackages: z.boolean().optional(),
+  note: z.string().trim().max(400).optional(),
 });
 
 const manualCbtGrantSchema = z.object({
@@ -173,6 +200,97 @@ router.post('/migration/grant', async (req, res) => {
       return;
     }
     handleApiError(res, err, 'granting historical migration access');
+  }
+});
+
+router.get('/migration/student/:studentId', async (req, res) => {
+  try {
+    const studentId = z.string().uuid('Valid studentId is required').parse(req.params.studentId);
+    const details = await getStudentMigrationDetails(studentId);
+    res.json(details);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'loading student migration details');
+  }
+});
+
+router.patch('/migration/student/:studentId', async (req, res) => {
+  try {
+    const studentId = z.string().uuid('Valid studentId is required').parse(req.params.studentId);
+    const parsed = editStudentMigrationSchema.parse(req.body ?? {});
+    const result = await editMigratedStudentPackage({
+      studentId,
+      targetPackageId: parsed.targetPackageId,
+      revokePackageIds: parsed.revokePackageIds,
+      unlockedCourseIds: parsed.unlockedCourseIds,
+      note: parsed.note,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+      },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'updating migrated student courses and package');
+  }
+});
+
+router.post('/migration/merge/preview', async (req, res) => {
+  try {
+    const parsed = mergeMigrationPreviewSchema.parse(req.body ?? {});
+    const preview = await previewMergeMigratedPackages({
+      sourcePackageIds: parsed.sourcePackageIds,
+      targetPackageId: parsed.targetPackageId,
+      studentIds: parsed.studentIds,
+      extraCourseIds: parsed.extraCourseIds,
+      includeTargetPackageCourses: parsed.includeTargetPackageCourses,
+      includeSourceStudentGrants: parsed.includeSourceStudentGrants,
+    });
+    res.json(preview);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'previewing package migration merge');
+  }
+});
+
+router.post('/migration/merge', async (req, res) => {
+  try {
+    const parsed = mergeMigrationExecuteSchema.parse(req.body ?? {});
+    const result = await mergeMigratedPackagesOrStudents({
+      sourcePackageIds: parsed.sourcePackageIds,
+      targetPackageId: parsed.targetPackageId,
+      studentIds: parsed.studentIds,
+      extraCourseIds: parsed.extraCourseIds,
+      includeTargetPackageCourses: parsed.includeTargetPackageCourses,
+      includeSourceStudentGrants: parsed.includeSourceStudentGrants,
+      revokeSourcePackages: parsed.revokeSourcePackages,
+      note: parsed.note,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+      },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'merging migrated student packages and courses');
   }
 });
 

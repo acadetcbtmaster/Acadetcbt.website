@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { getPool } from '../../db/index.js';
+import { encryptStudentCredential } from './studentCredentials.js';
 
 export const PASSWORD_RESET_TTL_MINUTES = 20;
 export const EMAIL_VERIFICATION_TTL_HOURS = 24;
@@ -490,14 +491,16 @@ export async function consumePasswordResetToken(params: {
       [row.userId, row.tokenId]
     );
 
-    // Update password and bump session_version to revoke all prior JWT sessions
+    // Update password, encrypted vault copy, and bump session_version to revoke all prior JWT sessions
+    const encryptedPassword = encryptStudentCredential(params.newPassword);
     await client.query(
       `UPDATE users
        SET password_hash = $1,
+           encrypted_password = $2,
            session_version = COALESCE(session_version, 1) + 1,
            updated_at = NOW()
-       WHERE id = $2`,
-      [passwordHash, row.userId]
+       WHERE id = $3`,
+      [passwordHash, encryptedPassword, row.userId]
     );
 
     await client.query('COMMIT');

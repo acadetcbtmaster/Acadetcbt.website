@@ -3,8 +3,11 @@ import {
   BarChart3,
   CheckCircle2,
   ClipboardCheck,
+  ClipboardList,
+  CreditCard,
   Edit3,
   ExternalLink,
+  GitMerge,
   KeyRound,
   Layers,
   Loader2,
@@ -14,6 +17,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   ToggleLeft,
   ToggleRight,
   UserCheck,
@@ -26,10 +30,12 @@ import type {
   AdminCourseItem,
   AdminRegistrationReportRecord,
   AdminRegistrationReportsResponse,
+  MergeMigrationPreviewResponse,
   MigrationMatchMode,
   MigrationPreviewResponse,
   PackageStatus,
   RegistrationPackageAdminItem,
+  StudentMigrationEditDetail,
   StudentMigrationLogItem,
 } from '../../types/cbt';
 import { formatCurrency } from './CourseRegistrationView';
@@ -37,6 +43,17 @@ import { formatCurrency } from './CourseRegistrationView';
 interface AdminCourseRegistrationPanelProps {
   courses: AdminCourseItem[];
   onUpdated: () => Promise<void>;
+  onOpenMainPayments?: (opts?: {
+    search?: string;
+    packageId?: string;
+    paymentScope?: 'all' | 'package' | 'course';
+  }) => void;
+  onOpenMainRegistrations?: (opts?: {
+    search?: string;
+    packageId?: string;
+    registrationScope?: 'all' | 'package' | 'course' | 'migrated';
+  }) => void;
+  onOpenStudentProfile?: (studentId: string) => void;
 }
 
 type PanelSubTab = 'packages' | 'migration' | 'reports';
@@ -44,6 +61,9 @@ type PanelSubTab = 'packages' | 'migration' | 'reports';
 export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanelProps> = ({
   courses,
   onUpdated,
+  onOpenMainPayments,
+  onOpenMainRegistrations,
+  onOpenStudentProfile,
 }) => {
   const [subTab, setSubTab] = useState<PanelSubTab>('packages');
   const [loading, setLoading] = useState(true);
@@ -89,6 +109,32 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
   const [manualGrantNote, setManualGrantNote] = useState('');
   const [savingManualGrant, setSavingManualGrant] = useState(false);
 
+  // Migration sub-mode ('migrate' vs 'merge')
+  const [migrationMode, setMigrationMode] = useState<'migrate' | 'merge'>('migrate');
+  const [mergeSourcePkgIds, setMergeSourcePkgIds] = useState<string[]>([]);
+  const [mergeTargetPkgId, setMergeTargetPkgId] = useState('');
+  const [mergeExtraCourseIds, setMergeExtraCourseIds] = useState<string[]>([]);
+  const [mergeIncludeTargetCourses, setMergeIncludeTargetCourses] = useState(true);
+  const [mergeIncludeSourceGrants, setMergeIncludeSourceGrants] = useState(true);
+  const [mergeRevokeSources, setMergeRevokeSources] = useState(true);
+  const [mergeNote, setMergeNote] = useState('');
+  const [mergePreviewLoading, setMergePreviewLoading] = useState(false);
+  const [mergePreviewData, setMergePreviewData] =
+    useState<MergeMigrationPreviewResponse | null>(null);
+  const [mergeSelectedStudentIds, setMergeSelectedStudentIds] = useState<string[]>([]);
+  const [confirmMergeOpen, setConfirmMergeOpen] = useState(false);
+  const [executingMerge, setExecutingMerge] = useState(false);
+
+  // Per-student Edit Migration Modal state
+  const [editMigrationLoading, setEditMigrationLoading] = useState(false);
+  const [editMigrationData, setEditMigrationData] =
+    useState<StudentMigrationEditDetail | null>(null);
+  const [editTargetPackageId, setEditTargetPackageId] = useState<string>('');
+  const [editRevokePackageIds, setEditRevokePackageIds] = useState<string[]>([]);
+  const [editUnlockedCourseIds, setEditUnlockedCourseIds] = useState<string[]>([]);
+  const [editMigrationNote, setEditMigrationNote] = useState('');
+  const [savingEditMigration, setSavingEditMigration] = useState(false);
+
   const loadPackagesAndLogs = useCallback(async () => {
     const [pkgRes, logRes] = await Promise.all([
       api.admin.packages.list(),
@@ -97,6 +143,10 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
     setPackages(pkgRes.packages);
     setMigrationLogs(logRes.logs);
     setMigPackageId((prev) => {
+      if (prev && pkgRes.packages.some((p) => p.id === prev)) return prev;
+      return pkgRes.packages[0]?.id || '';
+    });
+    setMergeTargetPkgId((prev) => {
       if (prev && pkgRes.packages.some((p) => p.id === prev)) return prev;
       return pkgRes.packages[0]?.id || '';
     });
@@ -382,6 +432,151 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
     );
   }, [previewData]);
 
+  const handleOpenEditStudentMigration = async (studentId: string) => {
+    setEditMigrationLoading(true);
+    setFeedback(null);
+    try {
+      const detail = await api.admin.migration.getStudent(studentId);
+      setEditMigrationData(detail);
+      const firstActivePkg =
+        detail.packageRegistrations.find((p) => p.status === 'active')?.packageId || '';
+      setEditTargetPackageId(firstActivePkg);
+      setEditRevokePackageIds([]);
+      setEditUnlockedCourseIds(detail.unlockedCourseIds);
+      setEditMigrationNote('');
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to load student migration details.',
+      });
+    } finally {
+      setEditMigrationLoading(false);
+    }
+  };
+
+  const handleApplySelectedPackageCoursesToEdit = () => {
+    if (!editTargetPackageId) return;
+    const pkg = packages.find((p) => p.id === editTargetPackageId);
+    if (!pkg) return;
+    setEditUnlockedCourseIds((prev) =>
+      Array.from(new Set([...prev, ...pkg.courses.map((c) => c.id)]))
+    );
+  };
+
+  const handleSaveEditStudentMigration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editMigrationData) return;
+    setSavingEditMigration(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.migration.editStudent(editMigrationData.student.id, {
+        targetPackageId: editTargetPackageId || null,
+        revokePackageIds: editRevokePackageIds,
+        unlockedCourseIds: editUnlockedCourseIds,
+        note: editMigrationNote.trim() || undefined,
+      });
+      setFeedback({ type: 'ok', text: res.message });
+      setEditMigrationData(null);
+      await Promise.all([loadPackagesAndLogs(), loadReports(), onUpdated()]);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to save updated student migration courses.',
+      });
+    } finally {
+      setSavingEditMigration(false);
+    }
+  };
+
+  const toggleMergeSourcePackage = (pkgId: string) => {
+    setMergeSourcePkgIds((prev) =>
+      prev.includes(pkgId) ? prev.filter((id) => id !== pkgId) : [...prev, pkgId]
+    );
+    setMergePreviewData(null);
+    setConfirmMergeOpen(false);
+  };
+
+  const toggleMergeExtraCourse = (courseId: string) => {
+    setMergeExtraCourseIds((prev) =>
+      prev.includes(courseId) ? prev.filter((id) => id !== courseId) : [...prev, courseId]
+    );
+    setMergePreviewData(null);
+    setConfirmMergeOpen(false);
+  };
+
+  const handlePreviewMerge = async () => {
+    setFeedback(null);
+    setConfirmMergeOpen(false);
+    if (mergeSourcePkgIds.length === 0) {
+      setFeedback({ type: 'err', text: 'Select at least one source package to merge from.' });
+      return;
+    }
+    if (!mergeTargetPkgId) {
+      setFeedback({ type: 'err', text: 'Select a target registration package to merge into.' });
+      return;
+    }
+    setMergePreviewLoading(true);
+    try {
+      const res = await api.admin.migration.mergePreview({
+        sourcePackageIds: mergeSourcePkgIds,
+        targetPackageId: mergeTargetPkgId,
+        extraCourseIds: mergeExtraCourseIds,
+        includeTargetPackageCourses: mergeIncludeTargetCourses,
+        includeSourceStudentGrants: mergeIncludeSourceGrants,
+      });
+      setMergePreviewData(res);
+      setMergeSelectedStudentIds(res.candidates.map((c) => c.studentId));
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to preview migrated package merge.',
+      });
+    } finally {
+      setMergePreviewLoading(false);
+    }
+  };
+
+  const handleExecuteMerge = async () => {
+    if (!mergePreviewData || mergeSelectedStudentIds.length === 0) return;
+    setExecutingMerge(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.migration.merge({
+        sourcePackageIds: mergeSourcePkgIds,
+        targetPackageId: mergePreviewData.targetPackage.id,
+        studentIds: mergeSelectedStudentIds,
+        extraCourseIds: mergeExtraCourseIds,
+        includeTargetPackageCourses: mergeIncludeTargetCourses,
+        includeSourceStudentGrants: mergeIncludeSourceGrants,
+        revokeSourcePackages: mergeRevokeSources,
+        note: mergeNote.trim() || undefined,
+      });
+      setConfirmMergeOpen(false);
+      setMergePreviewData(null);
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadPackagesAndLogs(), loadReports(), onUpdated()]);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to merge migrated student packages.',
+      });
+    } finally {
+      setExecutingMerge(false);
+    }
+  };
+
   return (
     <div className="p-3 sm:p-5 space-y-4">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -395,31 +590,58 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#eff5ff] dark:bg-slate-800 border border-[#dce6f5] dark:border-slate-700 self-start overflow-x-auto">
-          {(
-            [
-              { id: 'packages', label: 'Registration Packages', icon: Layers },
-              { id: 'migration', label: 'Existing Student Migration', icon: UserCheck },
-              { id: 'reports', label: 'Registration Reports', icon: BarChart3 },
-            ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSubTab(t.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap min-h-[36px] transition-colors ${
-                  subTab === t.id
-                    ? 'bg-[#0a58ed] text-white shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {(onOpenMainPayments || onOpenMainRegistrations) && (
+            <div className="flex items-center gap-1.5">
+              {onOpenMainPayments && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMainPayments({ paymentScope: 'package' })}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#c6daf7] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0b337a] dark:text-blue-300 hover:bg-[#eff5ff] dark:hover:bg-slate-800 text-xs font-extrabold inline-flex items-center gap-1.5 min-h-[36px]"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>View Package Payments in Ledger</span>
+                </button>
+              )}
+              {onOpenMainRegistrations && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMainRegistrations({ registrationScope: 'package' })}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#c6daf7] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0b337a] dark:text-blue-300 hover:bg-[#eff5ff] dark:hover:bg-slate-800 text-xs font-extrabold inline-flex items-center gap-1.5 min-h-[36px]"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" />
+                  <span>View Registrations Ledger</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#eff5ff] dark:bg-slate-800 border border-[#dce6f5] dark:border-slate-700 overflow-x-auto">
+            {(
+              [
+                { id: 'packages', label: 'Registration Packages', icon: Layers },
+                { id: 'migration', label: 'Existing Student Migration', icon: UserCheck },
+                { id: 'reports', label: 'Registration Reports', icon: BarChart3 },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSubTab(t.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap min-h-[36px] transition-colors ${
+                    subTab === t.id
+                      ? 'bg-[#0a58ed] text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -749,7 +971,34 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                         </span>
                       )}
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onOpenMainPayments && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenMainPayments({ packageId: pkg.id, paymentScope: 'package' })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-[#c6daf7] dark:border-slate-700 text-[#0b337a] dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1 hover:bg-[#eff5ff] dark:hover:bg-slate-800"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            <span>Payments</span>
+                          </button>
+                        )}
+                        {onOpenMainRegistrations && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenMainRegistrations({
+                                packageId: pkg.id,
+                                registrationScope: 'package',
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-[#c6daf7] dark:border-slate-700 text-[#0b337a] dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1 hover:bg-[#eff5ff] dark:hover:bg-slate-800"
+                          >
+                            <ClipboardList className="w-3.5 h-3.5" />
+                            <span>Registrations</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleStartEditPackage(pkg)}
@@ -791,8 +1040,386 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
         </div>
       ) : subTab === 'migration' ? (
         <div className="space-y-5">
-          {/* Migration Builder */}
-          <div className="rounded-2xl border border-[#dce6f5] dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-4">
+          {/* Migration Mode Segment Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#dce6f5] dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMigrationMode('migrate')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors ${
+                  migrationMode === 'migrate'
+                    ? 'bg-[#0a58ed] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                }`}
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>Migrate Paid Students</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMigrationMode('merge')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors ${
+                  migrationMode === 'merge'
+                    ? 'bg-[#0b337a] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                }`}
+              >
+                <GitMerge className="w-4 h-4" />
+                <span>Merge Packages / Migrated Courses</span>
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {migrationMode === 'migrate'
+                ? 'Match existing verified course payments and migrate students into a package.'
+                : 'Merge students and unlocked CBT courses across multiple packages cleanly into a target package.'}
+            </p>
+          </div>
+
+          {migrationMode === 'merge' ? (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-[#dce6f5] dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                      1. Select Source Packages to Merge From ({mergeSourcePkgIds.length} selected)
+                    </label>
+                    <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+                      {packages.map((pkg) => {
+                        const checked = mergeSourcePkgIds.includes(pkg.id);
+                        return (
+                          <label
+                            key={pkg.id}
+                            className={`px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                              checked ? 'bg-blue-50/70 dark:bg-blue-950/30' : ''
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleMergeSourcePackage(pkg.id)}
+                                className="w-4 h-4 accent-[#0a58ed]"
+                              />
+                              <span className="min-w-0">
+                                <span className="font-extrabold text-slate-900 dark:text-white">
+                                  {pkg.name}
+                                </span>{' '}
+                                <span className="text-slate-500">
+                                  ({pkg.courses.map((c) => c.code).join(', ')})
+                                </span>
+                              </span>
+                            </span>
+                            <span className="text-[11px] font-bold text-[#0a58ed] shrink-0 tabular-nums">
+                              {pkg.registeredStudentsCount} students
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-1.5">
+                        2. Target Destination Package
+                      </label>
+                      <select
+                        value={mergeTargetPkgId}
+                        onChange={(e) => {
+                          setMergeTargetPkgId(e.target.value);
+                          setMergePreviewData(null);
+                          setConfirmMergeOpen(false);
+                        }}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-bold min-h-[42px]"
+                      >
+                        {packages.map((pkg) => (
+                          <option key={pkg.id} value={pkg.id}>
+                            {pkg.name} ({pkg.courses.map((c) => c.code).join(', ')}) [{pkg.status}]
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5 text-xs">
+                      <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={mergeIncludeTargetCourses}
+                          onChange={(e) => {
+                            setMergeIncludeTargetCourses(e.target.checked);
+                            setMergePreviewData(null);
+                          }}
+                          className="w-4 h-4 accent-[#0a58ed]"
+                        />
+                        <span>Unlock all CBT courses included in Target Package</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={mergeIncludeSourceGrants}
+                          onChange={(e) => {
+                            setMergeIncludeSourceGrants(e.target.checked);
+                            setMergePreviewData(null);
+                          }}
+                          className="w-4 h-4 accent-[#0a58ed]"
+                        />
+                        <span>Keep &amp; consolidate students&apos; existing unlocked CBT courses</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={mergeRevokeSources}
+                          onChange={(e) => setMergeRevokeSources(e.target.checked)}
+                          className="w-4 h-4 accent-[#0a58ed]"
+                        />
+                        <span>Replace/revoke superseded source package registrations cleanly</span>
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Optional Merge Note
+                      </label>
+                      <input
+                        type="text"
+                        value={mergeNote}
+                        onChange={(e) => setMergeNote(e.target.value)}
+                        placeholder="e.g. Consolidated Science + GST bundle migration"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs sm:text-sm min-h-[38px]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                    3. Optional Extra CBT Courses to Unlock ({mergeExtraCourseIds.length} selected)
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {sortedCourses.map((c) => {
+                      const selected = mergeExtraCourseIds.includes(c.id);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => toggleMergeExtraCourse(c.id)}
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold transition-colors ${
+                            selected
+                              ? 'bg-[#0b337a] text-white border-[#0b337a]'
+                              : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-[#0a58ed]'
+                          }`}
+                        >
+                          {c.code}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Historical payments remain completely intact. Merging consolidates package registrations and CBT course grants without creating duplicate charges.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={mergePreviewLoading || mergeSourcePkgIds.length === 0 || !mergeTargetPkgId}
+                    onClick={() => void handlePreviewMerge()}
+                    className="px-4 py-2.5 rounded-xl bg-[#0b337a] hover:bg-[#072459] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 min-h-[42px] disabled:opacity-60"
+                  >
+                    {mergePreviewLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <GitMerge className="w-4 h-4" />
+                    )}
+                    <span>Preview Merge Candidates</span>
+                  </button>
+                </div>
+              </div>
+
+              {mergePreviewData && (
+                <div className="rounded-2xl border border-[#dce6f5] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-sm sm:text-base font-extrabold text-[#082252] dark:text-white">
+                        Merge Preview into {mergePreviewData.targetPackage.name}
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        Sources: {mergePreviewData.sourcePackages.map((p) => p.name).join(' + ')}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold tabular-nums">
+                      <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+                        Students: {mergePreviewData.summary.totalStudents}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-blue-100 dark:bg-blue-950/60 text-[#0a58ed] dark:text-blue-300">
+                        New CBT Unlocks: {mergePreviewData.summary.totalNewCoursesToUnlock}
+                      </span>
+                    </div>
+                  </div>
+
+                  {mergePreviewData.candidates.length === 0 ? (
+                    <div className="py-8 text-center text-sm text-slate-500">
+                      No active student registrations were found in the selected source packages.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMergeSelectedStudentIds(
+                                mergePreviewData.candidates.map((c) => c.studentId)
+                              )
+                            }
+                            className="font-bold text-[#0a58ed] hover:underline"
+                          >
+                            Select All ({mergePreviewData.candidates.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMergeSelectedStudentIds([])}
+                            className="font-bold text-slate-500 hover:underline"
+                          >
+                            Clear Selection
+                          </button>
+                        </div>
+
+                        {!confirmMergeOpen ? (
+                          <button
+                            type="button"
+                            disabled={mergeSelectedStudentIds.length === 0 || executingMerge}
+                            onClick={() => setConfirmMergeOpen(true)}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold inline-flex items-center gap-1.5 min-h-[38px] disabled:opacity-50"
+                          >
+                            <GitMerge className="w-4 h-4" />
+                            <span>
+                              Merge Selected ({mergeSelectedStudentIds.length}) into Package
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 px-3 py-2">
+                            <span className="font-bold text-amber-900 dark:text-amber-200">
+                              Merge {mergeSelectedStudentIds.length} student(s) into{' '}
+                              {mergePreviewData.targetPackage.name}?
+                            </span>
+                            <button
+                              type="button"
+                              disabled={executingMerge}
+                              onClick={() => void handleExecuteMerge()}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold inline-flex items-center gap-1"
+                            >
+                              {executingMerge && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                              <span>Confirm Merge</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={executingMerge}
+                              onClick={() => setConfirmMergeOpen(false)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-bold"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-[#eff5ff] dark:bg-slate-800 text-[#082252] dark:text-slate-200 font-extrabold uppercase">
+                            <tr>
+                              <th className="px-3 py-2.5 w-10">Pick</th>
+                              <th className="px-3 py-2.5">Student</th>
+                              <th className="px-3 py-2.5">Source Packages</th>
+                              <th className="px-3 py-2.5">Unlocked &amp; New CBTs</th>
+                              <th className="px-3 py-2.5 text-right">Edit</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                            {mergePreviewData.candidates.map((cand) => {
+                              const checked = mergeSelectedStudentIds.includes(cand.studentId);
+                              return (
+                                <tr key={cand.studentId}>
+                                  <td className="px-3 py-2.5">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() =>
+                                        setMergeSelectedStudentIds((prev) =>
+                                          prev.includes(cand.studentId)
+                                            ? prev.filter((id) => id !== cand.studentId)
+                                            : [...prev, cand.studentId]
+                                        )
+                                      }
+                                      className="w-4 h-4 accent-[#0a58ed]"
+                                    />
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <div className="font-extrabold text-slate-900 dark:text-white">
+                                      {cand.fullName}
+                                    </div>
+                                    <div className="text-slate-500">{cand.email}</div>
+                                  </td>
+                                  <td className="px-3 py-2.5 space-y-1">
+                                    {cand.sourcePackages.map((sp) => (
+                                      <div
+                                        key={`${cand.studentId}-${sp.packageId}`}
+                                        className="font-bold text-slate-700 dark:text-slate-300"
+                                      >
+                                        {sp.packageName}{' '}
+                                        <span className="text-[10px] text-slate-400">
+                                          ({sp.registrationSource})
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <div className="flex flex-wrap gap-1">
+                                      {cand.existingUnlockedCourses.map((c) => (
+                                        <span
+                                          key={c.id}
+                                          className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold"
+                                        >
+                                          {c.code} ✓
+                                        </span>
+                                      ))}
+                                      {cand.newCoursesToUnlock.map((c) => (
+                                        <span
+                                          key={c.id}
+                                          className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/50 text-[#0a58ed] dark:text-blue-300 text-[11px] font-extrabold"
+                                        >
+                                          + {c.code}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleOpenEditStudentMigration(cand.studentId)
+                                      }
+                                      className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                                    >
+                                      <SlidersHorizontal className="w-3 h-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Migration Builder */}
+              <div className="rounded-2xl border border-[#dce6f5] dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-1.5">
@@ -1134,6 +1761,16 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                                     Eligible for Grant
                                   </span>
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleOpenEditStudentMigration(cand.studentId)
+                                  }
+                                  className="ml-2 px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 text-[11px] font-bold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                                >
+                                  <SlidersHorizontal className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
                               </td>
                             </tr>
                           );
@@ -1144,6 +1781,8 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                 </>
               )}
             </div>
+          )}
+            </>
           )}
 
           {/* Migration Audit History */}
@@ -1173,7 +1812,24 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                     {migrationLogs.map((log) => (
                       <tr key={log.id}>
                         <td className="px-3 py-2 font-mono font-bold text-[#0b337a] dark:text-blue-300">
-                          {log.batchId}
+                          {onOpenMainRegistrations ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenMainRegistrations({
+                                  search: log.batchId,
+                                  registrationScope: 'migrated',
+                                  packageId: log.packageId,
+                                })
+                              }
+                              className="hover:underline inline-flex items-center gap-1 text-left"
+                            >
+                              <span>{log.batchId}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </button>
+                          ) : (
+                            log.batchId
+                          )}
                         </td>
                         <td className="px-3 py-2 font-bold">{log.packageName}</td>
                         <td className="px-3 py-2 uppercase font-bold">{log.matchMode}</td>
@@ -1326,9 +1982,19 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                   reports.records.map((rec) => (
                     <tr key={rec.studentId} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
                       <td className="px-3.5 py-2.5">
-                        <div className="font-extrabold text-slate-900 dark:text-white">
-                          {rec.fullName}
-                        </div>
+                        {onOpenStudentProfile ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenStudentProfile(rec.studentId)}
+                            className="font-extrabold text-[#0a58ed] dark:text-blue-400 hover:underline text-left"
+                          >
+                            {rec.fullName}
+                          </button>
+                        ) : (
+                          <div className="font-extrabold text-slate-900 dark:text-white">
+                            {rec.fullName}
+                          </div>
+                        )}
                         <div className="text-slate-500">{rec.email}</div>
                         {rec.registrationCode && (
                           <div className="font-mono text-[11px] text-[#0b337a] dark:text-blue-300">
@@ -1404,18 +2070,52 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                         </span>
                       </td>
                       <td className="px-3.5 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManualGrantStudent(rec);
-                            setManualGrantCourseId(sortedCourses[0]?.id || '');
-                            setManualGrantNote('');
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg border border-[#c6daf7] dark:border-slate-700 text-[#0b337a] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 font-extrabold inline-flex items-center gap-1"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" />
-                          <span>Grant CBT Access</span>
-                        </button>
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {(rec.latestPaymentReference || rec.latestMigrationBatchId) &&
+                            (onOpenMainPayments || onOpenMainRegistrations) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (rec.latestPaymentReference && onOpenMainPayments) {
+                                    onOpenMainPayments({
+                                      search: rec.latestPaymentReference,
+                                    });
+                                  } else if (onOpenMainRegistrations) {
+                                    onOpenMainRegistrations({
+                                      search: rec.latestMigrationBatchId || rec.email,
+                                      registrationScope: rec.latestMigrationBatchId
+                                        ? 'migrated'
+                                        : 'all',
+                                    });
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-bold inline-flex items-center gap-1"
+                              >
+                                <CreditCard className="w-3.5 h-3.5" />
+                                <span>Ledger</span>
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenEditStudentMigration(rec.studentId)}
+                            className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-extrabold inline-flex items-center gap-1"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                            <span>Edit Migration</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setManualGrantStudent(rec);
+                              setManualGrantCourseId(sortedCourses[0]?.id || '');
+                              setManualGrantNote('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#c6daf7] dark:border-slate-700 text-[#0b337a] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 font-extrabold inline-flex items-center gap-1"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Grant CBT Access</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1499,6 +2199,257 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                 >
                   {savingManualGrant && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>Grant Access Now</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Loading Indicator for Edit Migration Modal */}
+      {editMigrationLoading && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-[1px]">
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-5 py-4 flex items-center gap-3 shadow-xl text-sm font-bold">
+            <Loader2 className="w-5 h-5 animate-spin text-[#0a58ed]" />
+            <span>Loading student&apos;s migrated courses &amp; package assignments...</span>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Migrated Student Courses & Package Modal */}
+      {editMigrationData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-[1px] overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden my-6">
+            <div className="bg-[#0b337a] text-white px-4 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4" />
+                <h4 className="text-sm sm:text-base font-extrabold">
+                  Edit Migrated Student Courses &amp; Package
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={savingEditMigration}
+                onClick={() => setEditMigrationData(null)}
+                className="p-1 rounded-lg hover:bg-white/15"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveEditStudentMigration}
+              className="p-4 sm:p-5 space-y-4 text-xs sm:text-sm max-h-[82vh] overflow-y-auto"
+            >
+              <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800 border border-[#dce6f5] dark:border-slate-700 p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-extrabold text-[#082252] dark:text-white">
+                    {editMigrationData.student.fullName}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400">
+                    {editMigrationData.student.email} · @{editMigrationData.student.username}
+                  </div>
+                </div>
+                {editMigrationData.student.registrationCode && (
+                  <span className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#c6daf7] dark:border-slate-700 font-mono text-xs font-extrabold text-[#0b337a] dark:text-blue-300">
+                    {editMigrationData.student.registrationCode}
+                  </span>
+                )}
+              </div>
+
+              {editMigrationData.packageRegistrations.filter((p) => p.status === 'active').length >
+                0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                    Current Active Package Registrations (Optional: check to revoke/replace)
+                  </div>
+                  <div className="space-y-1.5">
+                    {editMigrationData.packageRegistrations
+                      .filter((p) => p.status === 'active')
+                      .map((pkgReg) => {
+                        const markedRevoke = editRevokePackageIds.includes(pkgReg.packageId);
+                        const isSelectedTarget = editTargetPackageId === pkgReg.packageId;
+                        return (
+                          <label
+                            key={pkgReg.id}
+                            className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                              markedRevoke
+                                ? 'border-red-300 bg-red-50/70 dark:border-red-800 dark:bg-red-950/30'
+                                : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                disabled={isSelectedTarget}
+                                checked={markedRevoke && !isSelectedTarget}
+                                onChange={() =>
+                                  setEditRevokePackageIds((prev) =>
+                                    prev.includes(pkgReg.packageId)
+                                      ? prev.filter((id) => id !== pkgReg.packageId)
+                                      : [...prev, pkgReg.packageId]
+                                  )
+                                }
+                                className="w-4 h-4 accent-red-600"
+                              />
+                              <span>
+                                <span className="font-extrabold text-slate-900 dark:text-white">
+                                  {pkgReg.packageName}
+                                </span>{' '}
+                                <span className="text-slate-500">
+                                  ({pkgReg.registrationSource} · {pkgReg.packageCourseCodes.join(', ')})
+                                </span>
+                              </span>
+                            </span>
+                            <span className="text-[11px] font-bold text-slate-500">
+                              {isSelectedTarget
+                                ? 'Target Package'
+                                : markedRevoke
+                                  ? 'Will Revoke'
+                                  : 'Keep Active'}
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  Target / Primary Package Assignment
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={editTargetPackageId}
+                    onChange={(e) => setEditTargetPackageId(e.target.value)}
+                    className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs sm:text-sm font-bold min-h-[40px]"
+                  >
+                    <option value="">No specific package change / individual CBT grants</option>
+                    {packages.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.courses.map((c) => c.code).join(', ')})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!editTargetPackageId}
+                    onClick={handleApplySelectedPackageCoursesToEdit}
+                    className="px-3 py-2 rounded-xl border border-[#c6daf7] dark:border-slate-700 bg-[#eff5ff] dark:bg-slate-800 text-[#0b337a] dark:text-blue-300 text-xs font-extrabold hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    + Check Package Courses
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                    Unlocked CBT Courses for This Student ({editUnlockedCourseIds.length} active)
+                  </label>
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setEditUnlockedCourseIds(sortedCourses.map((c) => c.id))}
+                      className="font-bold text-[#0a58ed] hover:underline"
+                    >
+                      Check All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditUnlockedCourseIds([])}
+                      className="font-bold text-slate-500 hover:underline"
+                    >
+                      Uncheck All
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
+                  {sortedCourses.map((course) => {
+                    const checked = editUnlockedCourseIds.includes(course.id);
+                    const hasLegacyProof = editMigrationData.legacyPaidCourseIds.includes(
+                      course.id
+                    );
+                    return (
+                      <label
+                        key={course.id}
+                        className={`px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50 ${
+                          checked ? 'bg-emerald-50/60 dark:bg-emerald-950/20' : ''
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setEditUnlockedCourseIds((prev) =>
+                                prev.includes(course.id)
+                                  ? prev.filter((id) => id !== course.id)
+                                  : [...prev, course.id]
+                              )
+                            }
+                            className="w-4 h-4 accent-emerald-600"
+                          />
+                          <span className="min-w-0">
+                            <span className="font-extrabold text-[#0b337a] dark:text-blue-300">
+                              {course.code}
+                            </span>{' '}
+                            <span className="text-slate-700 dark:text-slate-300">
+                              — {course.title}
+                            </span>
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {hasLegacyProof && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                              Legacy Paid
+                            </span>
+                          )}
+                          <span
+                            className={`text-[11px] font-bold ${
+                              checked ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'
+                            }`}
+                          >
+                            {checked ? 'Unlocked' : 'Locked'}
+                          </span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  Admin Edit Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={editMigrationNote}
+                  onChange={(e) => setEditMigrationNote(e.target.value)}
+                  placeholder="e.g. Swapped GST 112 into Science Bundle"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs sm:text-sm min-h-[40px]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={savingEditMigration}
+                  onClick={() => setEditMigrationData(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEditMigration}
+                  className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  {savingEditMigration && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Save Migrated Courses &amp; Package</span>
                 </button>
               </div>
             </form>

@@ -7,21 +7,32 @@ import { createApp } from '../server.js';
 import {
   checkDuplicatePackageOverlap,
   createRegistrationPackage,
+  editMigratedStudentPackage,
   findExistingPaidStudentsForMigration,
   getAdminRegistrationReports,
   getStudentCbtAccessMap,
+  getStudentMigrationDetails,
   grantManualCbtAccessByAdmin,
   grantMigrationAccessWithoutPayment,
   hasStudentCourseAccess,
   listPublishedPackagesForStudent,
   listStudentRegistrationsAndGroups,
+  mergeMigratedPackagesOrStudents,
   PackageValidationError,
+  previewMergeMigratedPackages,
   updateRegistrationPackage,
 } from '../src/server/lib/coursePackages.js';
+import { signAuthToken } from '../src/server/lib/jwt.js';
+import {
+  decryptStudentCredential,
+  encryptStudentCredential,
+  lookupStudentCredentialsForSuperAdmin,
+  setStudentPasswordBySuperAdmin,
+} from '../src/server/lib/studentCredentials.js';
 import { getPool, isDatabaseConfigured } from '../src/db/index.js';
 
 async function verifyCoursePackagesAndMigration() {
-  console.log('[Packages & Migration Verification] 1. Auditing SQL migration 0019 invariants...');
+  console.log('[Packages & Migration Verification] 1. Auditing SQL migrations 0019 & 0020 invariants...');
   const migrationSql = await fs.readFile(
     path.resolve(process.cwd(), 'migrations/0019_course_registration_packages.sql'),
     'utf-8'
@@ -41,15 +52,30 @@ async function verifyCoursePackagesAndMigration() {
   }
   assert.equal(migrationSql.toUpperCase().includes('DROP TABLE'), false);
 
+  const migration0020Sql = await fs.readFile(
+    path.resolve(process.cwd(), 'migrations/0020_migration_management_and_credential_vault.sql'),
+    'utf-8'
+  );
+  for (const requiredToken of [
+    'encrypted_password',
+    'student_migration_logs_mode_check',
+    "'edit'",
+    "'merge'",
+  ]) {
+    assert.ok(migration0020Sql.includes(requiredToken), `Missing ${requiredToken} in migration 0020`);
+  }
+
   console.log('[Packages & Migration Verification] 2. Auditing backend service & route invariants...');
-  const [pkgSvcSrc, settlementSrc, paymentsRouteSrc, catalogRouteSrc, examsRouteSrc, adminPkgRouteSrc] =
+  const [pkgSvcSrc, credSvcSrc, settlementSrc, paymentsRouteSrc, catalogRouteSrc, examsRouteSrc, adminPkgRouteSrc, adminRouteSrc] =
     await Promise.all([
       fs.readFile(path.resolve(process.cwd(), 'src/server/lib/coursePackages.ts'), 'utf-8'),
+      fs.readFile(path.resolve(process.cwd(), 'src/server/lib/studentCredentials.ts'), 'utf-8'),
       fs.readFile(path.resolve(process.cwd(), 'src/server/lib/paymentSettlement.ts'), 'utf-8'),
       fs.readFile(path.resolve(process.cwd(), 'src/server/routes/payments.ts'), 'utf-8'),
       fs.readFile(path.resolve(process.cwd(), 'src/server/routes/catalog.ts'), 'utf-8'),
       fs.readFile(path.resolve(process.cwd(), 'src/server/routes/exams.ts'), 'utf-8'),
       fs.readFile(path.resolve(process.cwd(), 'src/server/routes/adminPackages.ts'), 'utf-8'),
+      fs.readFile(path.resolve(process.cwd(), 'src/server/routes/admin.ts'), 'utf-8'),
     ]);
 
   assert.ok(pkgSvcSrc.includes('pg_advisory_xact_lock'));
@@ -62,6 +88,7 @@ async function verifyCoursePackagesAndMigration() {
   assert.ok(settlementSrc.includes("payment_scope") && settlementSrc.includes("'package'"));
   assert.ok(settlementSrc.includes('student_package_registrations'));
   assert.ok(settlementSrc.includes('student_cbt_access_grants'));
+  assert.ok(settlementSrc.includes('targetPackageId'));
   assert.ok(paymentsRouteSrc.includes("router.post('/initialize-package'"));
   assert.ok(paymentsRouteSrc.includes('DUPLICATE_COURSE_IN_PACKAGE'));
   assert.ok(catalogRouteSrc.includes("router.get('/packages'"));
@@ -69,7 +96,25 @@ async function verifyCoursePackagesAndMigration() {
   assert.ok(examsRouteSrc.includes('hasStudentCourseAccess'));
   assert.ok(adminPkgRouteSrc.includes("router.post('/migration/preview'"));
   assert.ok(adminPkgRouteSrc.includes("router.post('/migration/grant'"));
+  assert.ok(adminPkgRouteSrc.includes("router.get('/migration/student/:studentId'"));
+  assert.ok(adminPkgRouteSrc.includes("router.patch('/migration/student/:studentId'"));
+  assert.ok(adminPkgRouteSrc.includes("router.post('/migration/merge/preview'"));
+  assert.ok(adminPkgRouteSrc.includes("router.post('/migration/merge'"));
   assert.ok(adminPkgRouteSrc.includes("router.get('/registration-reports'"));
+
+  // Student credential vault strictly locked to super_admin + role='student' + AES-256-GCM
+  assert.ok(credSvcSrc.includes('aes-256-gcm'));
+  assert.ok(credSvcSrc.includes("WHERE u.role = 'student'"));
+  assert.ok(adminRouteSrc.includes("router.post('/student-credentials/lookup', requireRole('super_admin')"));
+  assert.ok(adminRouteSrc.includes("router.post('/student-credentials/:id/set-password', requireRole('super_admin')"));
+
+  // Unified main Admin Panel transaction & registration ledger assertions
+  assert.ok(adminRouteSrc.includes('unified_regs'));
+  assert.ok(adminRouteSrc.includes('student_package_registrations'));
+  assert.ok(adminRouteSrc.includes('LEFT JOIN registration_packages'));
+  assert.ok(adminRouteSrc.includes('paymentScope'));
+  assert.ok(adminRouteSrc.includes('registrationScope'));
+  assert.ok(adminRouteSrc.includes('totalPackageRevenueNaira'));
 
   console.log('[Packages & Migration Verification] 3. Auditing UI components for security, separation & terminology...');
   const uiFiles = [
@@ -85,6 +130,7 @@ async function verifyCoursePackagesAndMigration() {
     'src/components/cbt/PaymentVerificationView.tsx',
     'src/components/cbt/PaymentHistoryView.tsx',
     'src/components/cbt/AdminCourseRegistrationPanel.tsx',
+    'src/components/cbt/SuperAdminStudentPasswordLookupCard.tsx',
     'src/components/cbt/AdminConsole.tsx',
   ];
 
@@ -103,11 +149,12 @@ async function verifyCoursePackagesAndMigration() {
     );
   }
 
-  const [courseRegSrc, practiceSrc, myRegSrc, adminPanelSrc] = await Promise.all([
+  const [courseRegSrc, practiceSrc, myRegSrc, adminPanelSrc, adminConsoleSrc] = await Promise.all([
     fs.readFile(path.resolve(process.cwd(), 'src/components/cbt/CourseRegistrationView.tsx'), 'utf-8'),
     fs.readFile(path.resolve(process.cwd(), 'src/components/cbt/PracticeExamsView.tsx'), 'utf-8'),
     fs.readFile(path.resolve(process.cwd(), 'src/components/cbt/MyRegistrationsView.tsx'), 'utf-8'),
     fs.readFile(path.resolve(process.cwd(), 'src/components/cbt/AdminCourseRegistrationPanel.tsx'), 'utf-8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/components/cbt/AdminConsole.tsx'), 'utf-8'),
   ]);
 
   // Student Course Registration uses package payment endpoint and preserves GST111 banner + WhatsApp input
@@ -123,57 +170,72 @@ async function verifyCoursePackagesAndMigration() {
   assert.ok(practiceSrc.includes('My CBT Courses'));
   assert.ok(practiceSrc.includes('Start CBT'));
 
-  // My Registrations & Tutorial Group Access + Admin Panel copy
+  // My Registrations & Tutorial Group Access + Admin Panel copy & cross-links
   assert.ok(pkgSvcSrc.includes('Previously Paid – Access Activated'));
   assert.ok(myRegSrc.includes('pkg.paymentStatusLabel'));
   assert.ok(myRegSrc.includes('Previously Paid'));
   assert.ok(myRegSrc.includes('Tutorial Group Access'));
-  assert.ok(adminPanelSrc.includes('Find Existing Paid Students'));
-  assert.ok(adminPanelSrc.includes('Grant Access Without Payment'));
-  assert.ok(adminPanelSrc.includes('Registration Reports'));
+    assert.ok(adminPanelSrc.includes('Find Existing Paid Students'));
+    assert.ok(adminPanelSrc.includes('Grant Access Without Payment'));
+    assert.ok(adminPanelSrc.includes('Merge Packages / Migrated Courses'));
+    assert.ok(adminPanelSrc.includes('Edit Migration'));
+    assert.ok(adminPanelSrc.includes('Registration Reports'));
+    assert.ok(adminPanelSrc.includes('onOpenMainPayments'));
+    assert.ok(adminPanelSrc.includes('onOpenMainRegistrations'));
+    assert.ok(adminConsoleSrc.includes('jumpToMainPayments'));
+    assert.ok(adminConsoleSrc.includes('jumpToMainRegistrations'));
+    assert.ok(adminConsoleSrc.includes('isSuperAdmin && ('));
+    assert.ok(adminConsoleSrc.includes('<SuperAdminStudentPasswordLookupCard'));
+    assert.ok(adminConsoleSrc.includes('Course Packages &amp; Student Migration Ledger'));
 
-  console.log('[Packages & Migration Verification] 4. Verifying HTTP authentication & admin role gates...');
-  const app = await createApp({ skipVite: true });
-  const server = await new Promise<http.Server>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
+    console.log('[Packages & Migration Verification] 4. Verifying HTTP authentication & admin role gates...');
+    const app = await createApp({ skipVite: true });
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
 
-  try {
-    const addr = server.address();
-    assert.ok(addr && typeof addr === 'object');
-    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === 'object');
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    const gatedGets = [
-      '/api/catalog/packages',
-      '/api/catalog/my-registrations',
-      '/api/admin/packages',
-      '/api/admin/migration/logs',
-      '/api/admin/registration-reports',
-    ];
-    for (const p of gatedGets) {
-      const res = await fetch(`${baseUrl}${p}`);
-      assert.ok(res.status === 401 || res.status === 503, `Expected 401/503 on GET ${p}, got ${res.status}`);
+      const gatedGets = [
+        '/api/catalog/packages',
+        '/api/catalog/my-registrations',
+        '/api/admin/packages',
+        '/api/admin/migration/logs',
+        `/api/admin/migration/student/${crypto.randomUUID()}`,
+        '/api/admin/registration-reports',
+      ];
+      for (const p of gatedGets) {
+        const res = await fetch(`${baseUrl}${p}`);
+        assert.ok(res.status === 401 || res.status === 503, `Expected 401/503 on GET ${p}, got ${res.status}`);
+      }
+
+      const gatedPosts: Array<[string, Record<string, unknown>, string?]> = [
+        ['/api/payments/initialize-package', { packageId: crypto.randomUUID(), whatsappNumber: '+2348012345678' }],
+        ['/api/admin/packages', { name: 'Test', price: 2000, courseIds: [] }],
+        ['/api/admin/migration/preview', { packageId: crypto.randomUUID(), courseIds: [crypto.randomUUID()], matchMode: 'any' }],
+        ['/api/admin/migration/grant', { packageId: crypto.randomUUID(), courseIds: [crypto.randomUUID()], matchMode: 'any' }],
+        [`/api/admin/migration/student/${crypto.randomUUID()}`, { unlockedCourseIds: [] }, 'PATCH'],
+        ['/api/admin/migration/merge/preview', { sourcePackageIds: [crypto.randomUUID()], targetPackageId: crypto.randomUUID() }],
+        ['/api/admin/migration/merge', { sourcePackageIds: [crypto.randomUUID()], targetPackageId: crypto.randomUUID() }],
+        ['/api/admin/cbt-access/manual-grant', { studentId: crypto.randomUUID(), courseId: crypto.randomUUID() }],
+        ['/api/admin/student-credentials/lookup', { query: 'test' }],
+        [`/api/admin/student-credentials/${crypto.randomUUID()}/set-password`, { newPassword: 'TestPassword123' }],
+      ];
+      for (const [p, body, method] of gatedPosts) {
+        const res = await fetch(`${baseUrl}${p}`, {
+          method: method || 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        assert.ok(res.status === 401 || res.status === 503, `Expected 401/503 on ${method || 'POST'} ${p}, got ${res.status}`);
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-
-    const gatedPosts: Array<[string, Record<string, unknown>]> = [
-      ['/api/payments/initialize-package', { packageId: crypto.randomUUID(), whatsappNumber: '+2348012345678' }],
-      ['/api/admin/packages', { name: 'Test', price: 2000, courseIds: [] }],
-      ['/api/admin/migration/preview', { packageId: crypto.randomUUID(), courseIds: [crypto.randomUUID()], matchMode: 'any' }],
-      ['/api/admin/migration/grant', { packageId: crypto.randomUUID(), courseIds: [crypto.randomUUID()], matchMode: 'any' }],
-      ['/api/admin/cbt-access/manual-grant', { studentId: crypto.randomUUID(), courseId: crypto.randomUUID() }],
-    ];
-    for (const [p, body] of gatedPosts) {
-      const res = await fetch(`${baseUrl}${p}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      assert.ok(res.status === 401 || res.status === 503, `Expected 401/503 on POST ${p}, got ${res.status}`);
-    }
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
 
   if (isDatabaseConfigured()) {
     console.log('[Packages & Migration Verification] 5. Checking live PostgreSQL package & migration lifecycle...');
@@ -397,6 +459,155 @@ async function verifyCoursePackagesAndMigration() {
         const reportRes = await getAdminRegistrationReports({ search: `verify-paid-${suffix}` });
         assert.equal(reportRes.records.length, 1);
         assert.equal(reportRes.records[0].unlockedCoursesCount, 3);
+
+        // Edit migrated student courses & package + verify clean suppression and updates
+        const migDetail = await getStudentMigrationDetails(paidStudentId);
+        assert.equal(migDetail.unlockedCourseIds.length, 3);
+
+        const editResult = await editMigratedStudentPackage({
+          studentId: paidStudentId,
+          targetPackageId: pkgInactiveId,
+          revokePackageIds: [pkgId],
+          unlockedCourseIds: [c2Id, c3Id],
+          note: 'Verify edit migration',
+          admin: {
+            id: adminId,
+            fullName: 'Test Admin',
+            email: `verify-admin-${suffix}@acadetcbt.test`,
+          },
+        });
+        assert.equal(editResult.details.unlockedCourseIds.length, 2);
+        assert.equal(await hasStudentCourseAccess(paidStudentId, c1Id), false);
+        assert.equal(await hasStudentCourseAccess(paidStudentId, c2Id), true);
+        assert.equal(await hasStudentCourseAccess(paidStudentId, c3Id), true);
+
+        // Merge migrated package into pkgId + preserve source grants + zero fabricated payments
+        const mergePreview = await previewMergeMigratedPackages({
+          sourcePackageIds: [pkgInactiveId],
+          targetPackageId: pkgId,
+          studentIds: [paidStudentId],
+        });
+        assert.equal(mergePreview.summary.totalStudents, 1);
+
+        const mergeExec = await mergeMigratedPackagesOrStudents({
+          sourcePackageIds: [pkgInactiveId],
+          targetPackageId: pkgId,
+          studentIds: [paidStudentId],
+          includeTargetPackageCourses: true,
+          includeSourceStudentGrants: true,
+          revokeSourcePackages: true,
+          note: 'Verify merge migration',
+          admin: {
+            id: adminId,
+            fullName: 'Test Admin',
+            email: `verify-admin-${suffix}@acadetcbt.test`,
+          },
+        });
+        assert.equal(mergeExec.mergedStudentsCount, 1);
+        assert.equal(await hasStudentCourseAccess(paidStudentId, c1Id), true);
+        assert.equal(await hasStudentCourseAccess(paidStudentId, c2Id), true);
+        assert.equal(await hasStudentCourseAccess(paidStudentId, c3Id), true);
+
+        // Still strictly 1 original historical payment row after edit + merge
+        const payCountAfterRes = await pool.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM payments WHERE student_id = $1`,
+          [paidStudentId]
+        );
+        assert.equal(payCountAfterRes.rows[0].cnt, 1);
+
+        // Super-admin credential encryption, lookup (by email/username/regCode/fullName), & HTTP role gate
+        const cipherSample = encryptStudentCredential('AcadetVaultTest99!');
+        assert.equal(decryptStudentCredential(cipherSample), 'AcadetVaultTest99!');
+
+        const superAdminId = crypto.randomUUID();
+        const regCode = `ACD-TEST${suffix.slice(0, 4).toUpperCase()}`;
+        await pool.query(
+          `INSERT INTO users (id, full_name, email, username, registration_code, password_hash, role, account_status, email_verified)
+           VALUES ($1, 'Primary Verification Admin', $2, $3, NULL, 'hash', 'super_admin', 'active', TRUE)
+           ON CONFLICT DO NOTHING`,
+          [superAdminId, `verify-super-${suffix}@acadetcbt.test`, `super${suffix}`]
+        );
+        await pool.query(
+          `UPDATE users SET username = $1, registration_code = $2 WHERE id = $3`,
+          [`paidstu${suffix}`, regCode, paidStudentId]
+        );
+
+        await setStudentPasswordBySuperAdmin({
+          studentId: paidStudentId,
+          newPassword: 'StudentVaultPass2026!',
+          actorUserId: superAdminId,
+        });
+
+        for (const lookupTerm of [
+          `paidstu${suffix}`,
+          regCode,
+          `verify-paid-${suffix}@acadetcbt.test`,
+          'Legacy Paid Student',
+        ]) {
+          const found = await lookupStudentCredentialsForSuperAdmin({
+            query: lookupTerm,
+            actorUserId: superAdminId,
+          });
+          const match = found.matches.find((m) => m.studentId === paidStudentId);
+          assert.ok(match, `Expected credential match for ${lookupTerm}`);
+          assert.equal(match.savedPassword, 'StudentVaultPass2026!');
+        }
+
+        // Verify regular admin gets 403 and super_admin gets 200 over HTTP
+        const app2 = await createApp({ skipVite: true });
+        const srv2 = await new Promise<http.Server>((resolve) => {
+          const s = app2.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        try {
+          const addr2 = srv2.address();
+          assert.ok(addr2 && typeof addr2 === 'object');
+          const base2 = `http://127.0.0.1:${addr2.port}`;
+
+          const regularAdminToken = signAuthToken({
+            sub: adminId,
+            role: 'admin',
+            email: `verify-admin-${suffix}@acadetcbt.test`,
+            ver: 1,
+          });
+          const superAdminToken = signAuthToken({
+            sub: superAdminId,
+            role: 'super_admin',
+            email: `verify-super-${suffix}@acadetcbt.test`,
+            ver: 1,
+          });
+
+          const deniedRes = await fetch(`${base2}/api/admin/student-credentials/lookup`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${regularAdminToken}`,
+            },
+            body: JSON.stringify({ query: regCode }),
+          });
+          assert.equal(deniedRes.status, 403, 'Regular admin MUST receive 403 on student credential lookup');
+
+          const allowedRes = await fetch(`${base2}/api/admin/student-credentials/lookup`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${superAdminToken}`,
+            },
+            body: JSON.stringify({ query: regCode }),
+          });
+          assert.equal(allowedRes.status, 200, 'Super admin should receive 200 on student credential lookup');
+          const allowedBody = (await allowedRes.json()) as {
+            matches: Array<{ studentId: string; savedPassword: string | null }>;
+          };
+          assert.equal(
+            allowedBody.matches.find((m) => m.studentId === paidStudentId)?.savedPassword,
+            'StudentVaultPass2026!'
+          );
+        } finally {
+          srv2.closeAllConnections();
+          await new Promise<void>((resolve) => srv2.close(() => resolve()));
+          await pool.query(`DELETE FROM audit_logs WHERE actor_user_id = $1`, [superAdminId]);
+          await pool.query(`DELETE FROM users WHERE id = $1`, [superAdminId]);
+        }
       } finally {
         // Clean up temporary test entities cleanly in FK-safe order
         await pool.query(

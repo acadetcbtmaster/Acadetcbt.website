@@ -98,6 +98,10 @@ import {
   getCourseCbtReadiness,
 } from '../lib/questionStats.js';
 import {
+  lookupStudentCredentialsForSuperAdmin,
+  setStudentPasswordBySuperAdmin,
+} from '../lib/studentCredentials.js';
+import {
   handleApiError,
   requireAuth,
   requireRole,
@@ -253,6 +257,12 @@ router.get('/overview', async (_req, res) => {
       totalNetSettlementNaira: string;
       totalReconciledPayments: number;
       totalShortfallPayments: number;
+      totalRegistrationPackages: number;
+      activeRegistrationPackages: number;
+      totalActivePackageRegistrations: number;
+      totalMigratedRegistrations: number;
+      totalPackageRevenueNaira: string;
+      totalCbtAccessGrants: number;
     }>(
       `
       SELECT
@@ -276,14 +286,28 @@ router.get('/overview', async (_req, res) => {
         ) AS "coursesReadyForCbt",
         (SELECT COUNT(*)::int FROM study_materials) AS "totalMaterials",
         (SELECT COUNT(*)::int FROM exam_sessions WHERE status = 'submitted') AS "totalSubmittedExams",
-        (SELECT COUNT(*)::int FROM course_registrations WHERE registration_status = 'active') AS "totalActiveRegistrations",
+        (
+          (SELECT COUNT(*)::int FROM course_registrations WHERE registration_status = 'active') +
+          (SELECT COUNT(*)::int FROM student_package_registrations WHERE status = 'active')
+        ) AS "totalActiveRegistrations",
         (SELECT COUNT(*)::int FROM payments WHERE payment_status = 'successful') AS "totalSuccessfulPayments",
         (SELECT COALESCE(SUM(total_amount_charged), 0)::text FROM payments WHERE payment_status = 'successful') AS "totalRevenueNaira",
         (SELECT COALESCE(SUM(course_value), 0)::text FROM payments WHERE payment_status = 'successful') AS "totalCourseValueNaira",
         (SELECT COALESCE(SUM(gateway_fee), 0)::text FROM payments WHERE payment_status = 'successful') AS "totalPaystackFeesNaira",
         (SELECT COALESCE(SUM(net_settlement_amount), 0)::text FROM payments WHERE payment_status = 'successful') AS "totalNetSettlementNaira",
         (SELECT COUNT(*)::int FROM payments WHERE payment_status = 'successful' AND reconciliation_status = 'reconciled') AS "totalReconciledPayments",
-        (SELECT COUNT(*)::int FROM payments WHERE payment_status = 'successful' AND reconciliation_status = 'shortfall') AS "totalShortfallPayments"
+        (SELECT COUNT(*)::int FROM payments WHERE payment_status = 'successful' AND reconciliation_status = 'shortfall') AS "totalShortfallPayments",
+        (SELECT COUNT(*)::int FROM registration_packages) AS "totalRegistrationPackages",
+        (SELECT COUNT(*)::int FROM registration_packages WHERE status = 'active') AS "activeRegistrationPackages",
+        (SELECT COUNT(*)::int FROM student_package_registrations WHERE status = 'active') AS "totalActivePackageRegistrations",
+        (SELECT COUNT(*)::int FROM student_package_registrations WHERE status = 'active' AND registration_source = 'historical_migration') AS "totalMigratedRegistrations",
+        (
+          SELECT COALESCE(SUM(total_amount_charged), 0)::text
+          FROM payments
+          WHERE payment_status = 'successful'
+            AND (payment_scope = 'package' OR package_id IS NOT NULL)
+        ) AS "totalPackageRevenueNaira",
+        (SELECT COUNT(*)::int FROM student_cbt_access_grants WHERE status = 'active') AS "totalCbtAccessGrants"
     `,
       [CBT_RECOMMENDED_MIN_QUESTIONS]
     );
@@ -311,6 +335,12 @@ router.get('/overview', async (_req, res) => {
         totalNetSettlementNaira: Number(row?.totalNetSettlementNaira ?? 0),
         totalReconciledPayments: row?.totalReconciledPayments ?? 0,
         totalShortfallPayments: row?.totalShortfallPayments ?? 0,
+        totalRegistrationPackages: row?.totalRegistrationPackages ?? 0,
+        activeRegistrationPackages: row?.activeRegistrationPackages ?? 0,
+        totalActivePackageRegistrations: row?.totalActivePackageRegistrations ?? 0,
+        totalMigratedRegistrations: row?.totalMigratedRegistrations ?? 0,
+        totalPackageRevenueNaira: Number(row?.totalPackageRevenueNaira ?? 0),
+        totalCbtAccessGrants: row?.totalCbtAccessGrants ?? 0,
       },
     });
   } catch (err) {
@@ -2856,10 +2886,12 @@ router.get('/materials/sales/export', async (req, res) => {
   }
 });
 
-// Course Registrations Monitoring + Export
+// Course & Package Registrations Monitoring + Export (Unified Course + Package + Historical Migration)
 async function queryAdminRegistrations(filters: {
   search?: string;
   courseId?: string;
+  packageId?: string;
+  registrationScope?: string;
   paymentStatus?: string;
   dateFrom?: string;
   dateTo?: string;
@@ -2872,42 +2904,63 @@ async function queryAdminRegistrations(filters: {
     values.push(`%${filters.search.toLowerCase()}%`);
     const idx = values.length;
     clauses.push(
-      `(LOWER(u.full_name) LIKE $${idx} OR LOWER(u.email) LIKE $${idx} OR LOWER(COALESCE(u.registration_code, '')) LIKE $${idx} OR LOWER(COALESCE(cr.whatsapp_number, p.whatsapp_number, u.whatsapp_number, '')) LIKE $${idx})`
+      `(LOWER(reg."studentName") LIKE $${idx} OR LOWER(reg."studentEmail") LIKE $${idx} OR LOWER(COALESCE(reg."studentRegistrationCode", '')) LIKE $${idx} OR LOWER(COALESCE(reg."whatsappNumber", '')) LIKE $${idx} OR LOWER(COALESCE(reg."paymentReference", '')) LIKE $${idx} OR LOWER(COALESCE(reg."packageName", reg."courseTitle", '')) LIKE $${idx} OR LOWER(COALESCE(reg."courseCode", '')) LIKE $${idx} OR LOWER(COALESCE(reg."migrationBatchId", '')) LIKE $${idx})`
     );
   }
   if (filters.courseId) {
     values.push(filters.courseId);
-    clauses.push(`cr.course_id = $${values.length}`);
+    const idx = values.length;
+    clauses.push(
+      `(reg."courseId" = $${idx} OR (reg."packageId" IS NOT NULL AND EXISTS (SELECT 1 FROM registration_package_courses rpc WHERE rpc.package_id = reg."packageId" AND rpc.course_id = $${idx})))`
+    );
+  }
+  if (filters.packageId) {
+    values.push(filters.packageId);
+    clauses.push(`reg."packageId" = $${values.length}`);
+  }
+  if (filters.registrationScope && filters.registrationScope !== 'all') {
+    if (filters.registrationScope === 'package') {
+      clauses.push(`reg."registrationScope" = 'package'`);
+    } else if (filters.registrationScope === 'course') {
+      clauses.push(`reg."registrationScope" = 'course'`);
+    } else if (filters.registrationScope === 'migrated') {
+      clauses.push(`reg."registrationSource" = 'historical_migration'`);
+    }
   }
   if (filters.paymentStatus) {
     values.push(filters.paymentStatus);
-    clauses.push(
-      `COALESCE(p.payment_status, CASE WHEN cr.preserved_payment_ref IS NOT NULL OR cr.activation_source = 'admin_manual' THEN 'successful' ELSE 'pending' END) = $${values.length}`
-    );
+    clauses.push(`reg."paymentStatus" = $${values.length}`);
   }
   if (filters.dateFrom) {
     values.push(filters.dateFrom);
-    clauses.push(`cr.registered_at >= $${values.length}::timestamptz`);
+    clauses.push(`reg."registeredAt" >= $${values.length}::timestamptz`);
   }
   if (filters.dateTo) {
     values.push(`${filters.dateTo}T23:59:59.999Z`);
-    clauses.push(`cr.registered_at <= $${values.length}::timestamptz`);
+    clauses.push(`reg."registeredAt" <= $${values.length}::timestamptz`);
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const res = await pool.query<{
     id: string;
+    registrationScope: 'course' | 'package';
     studentId: string;
     studentName: string;
     studentEmail: string;
     studentRegistrationCode: string | null;
     whatsappNumber: string | null;
     courseId: string;
+    packageId: string | null;
+    packageName: string | null;
+    packageCourseCodes: string[];
+    migrationBatchId: string | null;
+    linkedHistoricalReferences: string | null;
     courseCode: string;
     courseTitle: string;
-    paymentId: string;
+    paymentId: string | null;
     paymentReference: string;
     activationSource: 'paystack' | 'admin_manual';
+    registrationSource: string | null;
     courseValue: string;
     totalAmountCharged: string;
     amount: string;
@@ -2924,52 +2977,151 @@ async function queryAdminRegistrations(filters: {
     paidAt: Date | null;
     registeredAt: Date;
   }>(
-    `SELECT
-       cr.id,
-       u.id AS "studentId",
-       u.full_name AS "studentName",
-       u.email AS "studentEmail",
-       u.registration_code AS "studentRegistrationCode",
-       COALESCE(cr.whatsapp_number, p.whatsapp_number, u.whatsapp_number) AS "whatsappNumber",
-       c.id AS "courseId",
-       c.code AS "courseCode",
-       c.title AS "courseTitle",
-       COALESCE(p.id::text, cr.id::text) AS "paymentId",
-       CASE
-         WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN 'ADMIN-ACTIVATED'
-         ELSE COALESCE(p.payment_reference, cr.preserved_payment_ref, 'PRESERVED-REG')
-       END AS "paymentReference",
-       cr.activation_source AS "activationSource",
-       COALESCE(p.course_value, c.course_value, 2300.00)::text AS "courseValue",
-       CASE
-         WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN '0.00'
-         ELSE COALESCE(p.total_amount_charged, cr.preserved_amount_paid, c.registration_fee, 2350.00)::text
-       END AS "totalAmountCharged",
-       CASE
-         WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN '0.00'
-         ELSE COALESCE(p.amount, cr.preserved_amount_paid, c.registration_fee, 2350.00)::text
-       END AS "amount",
-       COALESCE(p.currency, c.currency, 'NGN') AS currency,
-       p.gateway_fee::text AS "gatewayFee",
-       p.net_settlement_amount::text AS "netSettlementAmount",
-       p.settlement_variance::text AS "settlementVariance",
-       COALESCE(p.reconciliation_status, CASE WHEN cr.activation_source = 'admin_manual' THEN 'not_applicable' ELSE 'reconciled' END) AS "reconciliationStatus",
-       p.payment_channel AS "paymentChannel",
-       COALESCE(p.payment_status, CASE WHEN cr.preserved_payment_ref IS NOT NULL OR cr.activation_source = 'admin_manual' THEN 'successful' ELSE 'pending' END) AS "paymentStatus",
-       cr.registration_status AS "registrationStatus",
-       CASE
-         WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN 'admin_manual'
-         ELSE COALESCE(p.gateway, 'paystack')
-       END AS gateway,
-       p.gateway_transaction_id AS "gatewayTransactionId",
-       COALESCE(p.paid_at, cr.activated_at) AS "paidAt",
-       cr.registered_at AS "registeredAt"
-     FROM course_registrations cr
-     INNER JOIN users u ON u.id = cr.student_id
-     INNER JOIN courses c ON c.id = cr.course_id
-     LEFT JOIN payments p ON p.id = cr.payment_id
+    `WITH unified_regs AS (
+       SELECT
+         cr.id,
+         'course'::text AS "registrationScope",
+         u.id AS "studentId",
+         u.full_name AS "studentName",
+         u.email AS "studentEmail",
+         u.registration_code AS "studentRegistrationCode",
+         COALESCE(cr.whatsapp_number, p.whatsapp_number, u.whatsapp_number) AS "whatsappNumber",
+         c.id::text AS "courseId",
+         NULL::uuid AS "packageId",
+         NULL::text AS "packageName",
+         ARRAY[]::text[] AS "packageCourseCodes",
+         NULL::text AS "migrationBatchId",
+         NULL::text AS "linkedHistoricalReferences",
+         c.code AS "courseCode",
+         c.title AS "courseTitle",
+         p.id::text AS "paymentId",
+         CASE
+           WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN 'ADMIN-ACTIVATED'
+           ELSE COALESCE(p.payment_reference, cr.preserved_payment_ref, 'PRESERVED-REG')
+         END AS "paymentReference",
+         cr.activation_source AS "activationSource",
+         cr.activation_source AS "registrationSource",
+         COALESCE(p.course_value, c.course_value, 2300.00)::text AS "courseValue",
+         CASE
+           WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN '0.00'
+           ELSE COALESCE(p.total_amount_charged, cr.preserved_amount_paid, c.registration_fee, 2350.00)::text
+         END AS "totalAmountCharged",
+         CASE
+           WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN '0.00'
+           ELSE COALESCE(p.amount, cr.preserved_amount_paid, c.registration_fee, 2350.00)::text
+         END AS "amount",
+         COALESCE(p.currency, c.currency, 'NGN') AS currency,
+         p.gateway_fee::text AS "gatewayFee",
+         p.net_settlement_amount::text AS "netSettlementAmount",
+         p.settlement_variance::text AS "settlementVariance",
+         COALESCE(p.reconciliation_status, CASE WHEN cr.activation_source = 'admin_manual' THEN 'not_applicable' ELSE 'reconciled' END) AS "reconciliationStatus",
+         p.payment_channel AS "paymentChannel",
+         COALESCE(p.payment_status, CASE WHEN cr.preserved_payment_ref IS NOT NULL OR cr.activation_source = 'admin_manual' THEN 'successful' ELSE 'pending' END) AS "paymentStatus",
+         cr.registration_status AS "registrationStatus",
+         CASE
+           WHEN cr.activation_source = 'admin_manual' AND cr.payment_id IS NULL THEN 'admin_manual'
+           ELSE COALESCE(p.gateway, 'paystack')
+         END AS gateway,
+         p.gateway_transaction_id AS "gatewayTransactionId",
+         COALESCE(p.paid_at, cr.activated_at) AS "paidAt",
+         cr.registered_at AS "registeredAt"
+       FROM course_registrations cr
+       INNER JOIN users u ON u.id = cr.student_id
+       INNER JOIN courses c ON c.id = cr.course_id
+       LEFT JOIN payments p ON p.id = cr.payment_id
+
+       UNION ALL
+
+       SELECT
+         spr.id,
+         'package'::text AS "registrationScope",
+         u.id AS "studentId",
+         u.full_name AS "studentName",
+         u.email AS "studentEmail",
+         u.registration_code AS "studentRegistrationCode",
+         COALESCE(spr.whatsapp_number, p.whatsapp_number, u.whatsapp_number) AS "whatsappNumber",
+         rp.id::text AS "courseId",
+         rp.id AS "packageId",
+         rp.name AS "packageName",
+         COALESCE(
+           (
+             SELECT ARRAY(
+               SELECT c2.code
+               FROM registration_package_courses rpc2
+               INNER JOIN courses c2 ON c2.id = rpc2.course_id
+               WHERE rpc2.package_id = rp.id
+               ORDER BY rpc2.sort_order ASC, c2.code ASC
+             )
+           ),
+           ARRAY[]::text[]
+         ) AS "packageCourseCodes",
+         spr.migration_batch_id AS "migrationBatchId",
+         CASE
+           WHEN spr.registration_source = 'historical_migration' THEN (
+             SELECT string_agg(
+               DISTINCT c3.code || COALESCE(' (' || COALESCE(p3.payment_reference, cr3.preserved_payment_ref) || ')', ''),
+               ', '
+             )
+             FROM course_registrations cr3
+             INNER JOIN courses c3 ON c3.id = cr3.course_id
+             LEFT JOIN payments p3 ON p3.id = cr3.payment_id
+             WHERE cr3.student_id = spr.student_id
+               AND cr3.registration_status = 'active'
+               AND cr3.activation_source <> 'admin_manual'
+               AND (p3.payment_status = 'successful' OR (cr3.payment_id IS NULL AND cr3.preserved_payment_ref IS NOT NULL))
+           )
+           ELSE NULL
+         END AS "linkedHistoricalReferences",
+         'PACKAGE'::text AS "courseCode",
+         rp.name AS "courseTitle",
+         p.id::text AS "paymentId",
+         CASE
+           WHEN spr.registration_source = 'historical_migration' THEN COALESCE('MIG-' || spr.migration_batch_id, 'PREVIOUSLY-PAID-MIGRATED')
+           WHEN spr.registration_source = 'manual_admin_grant' AND spr.payment_id IS NULL THEN 'ADMIN-MANUAL-GRANT'
+           ELSE COALESCE(p.payment_reference, 'PACKAGE-REG')
+         END AS "paymentReference",
+         CASE
+           WHEN spr.registration_source = 'manual_admin_grant' THEN 'admin_manual'
+           ELSE 'paystack'
+         END AS "activationSource",
+         spr.registration_source AS "registrationSource",
+         COALESCE(p.course_value, rp.price, 0)::text AS "courseValue",
+         CASE
+           WHEN spr.registration_source IN ('historical_migration', 'manual_admin_grant') AND spr.payment_id IS NULL THEN '0.00'
+           ELSE COALESCE(p.total_amount_charged, rp.price, 0)::text
+         END AS "totalAmountCharged",
+         CASE
+           WHEN spr.registration_source IN ('historical_migration', 'manual_admin_grant') AND spr.payment_id IS NULL THEN '0.00'
+           ELSE COALESCE(p.amount, rp.price, 0)::text
+         END AS "amount",
+         COALESCE(p.currency, rp.currency, 'NGN') AS currency,
+         p.gateway_fee::text AS "gatewayFee",
+         p.net_settlement_amount::text AS "netSettlementAmount",
+         p.settlement_variance::text AS "settlementVariance",
+         COALESCE(
+           p.reconciliation_status,
+           CASE WHEN spr.registration_source IN ('historical_migration', 'manual_admin_grant') THEN 'not_applicable' ELSE 'reconciled' END
+         ) AS "reconciliationStatus",
+         p.payment_channel AS "paymentChannel",
+         COALESCE(p.payment_status, 'successful') AS "paymentStatus",
+         spr.status AS "registrationStatus",
+         CASE
+           WHEN spr.registration_source = 'historical_migration' THEN 'historical_migration'
+           WHEN spr.registration_source = 'manual_admin_grant' AND spr.payment_id IS NULL THEN 'admin_manual'
+           ELSE COALESCE(p.gateway, 'paystack')
+         END AS gateway,
+         p.gateway_transaction_id AS "gatewayTransactionId",
+         COALESCE(p.paid_at, spr.registered_at) AS "paidAt",
+         spr.registered_at AS "registeredAt"
+       FROM student_package_registrations spr
+       INNER JOIN users u ON u.id = spr.student_id
+       INNER JOIN registration_packages rp ON rp.id = spr.package_id
+       LEFT JOIN payments p ON p.id = spr.payment_id
+     )
+     SELECT *
+     FROM unified_regs reg
      ${whereSql}
-     ORDER BY cr.registered_at DESC
+     ORDER BY reg."registeredAt" DESC
      LIMIT 500`,
     values
   );
@@ -2991,6 +3143,11 @@ router.get('/registrations', async (req, res) => {
     const rows = await queryAdminRegistrations({
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       courseId: typeof req.query.courseId === 'string' ? req.query.courseId.trim() : undefined,
+      packageId: typeof req.query.packageId === 'string' ? req.query.packageId.trim() : undefined,
+      registrationScope:
+        typeof req.query.registrationScope === 'string'
+          ? req.query.registrationScope.trim()
+          : undefined,
       paymentStatus:
         typeof req.query.paymentStatus === 'string' ? req.query.paymentStatus.trim() : undefined,
       dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : undefined,
@@ -3007,6 +3164,11 @@ router.get('/registrations/export', async (req, res) => {
     const rows = await queryAdminRegistrations({
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       courseId: typeof req.query.courseId === 'string' ? req.query.courseId.trim() : undefined,
+      packageId: typeof req.query.packageId === 'string' ? req.query.packageId.trim() : undefined,
+      registrationScope:
+        typeof req.query.registrationScope === 'string'
+          ? req.query.registrationScope.trim()
+          : undefined,
       paymentStatus:
         typeof req.query.paymentStatus === 'string' ? req.query.paymentStatus.trim() : undefined,
       dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : undefined,
@@ -3020,12 +3182,15 @@ router.get('/registrations/export', async (req, res) => {
 
     const header = [
       'Registration ID',
+      'Registration Scope',
+      'Registration Source',
       'Student Name',
       'Email',
       'WhatsApp Number',
-      'Course Code',
-      'Course Title',
-      'Course Value',
+      'Course / Package Code',
+      'Course / Package Title',
+      'Included CBTs',
+      'Course / Package Value',
       'Total Charged',
       'Paystack Fee',
       'Net Settlement',
@@ -3035,18 +3200,21 @@ router.get('/registrations/export', async (req, res) => {
       'Currency',
       'Payment Status',
       'Registration Status',
-      'Payment Reference',
+      'Payment / Migration Reference',
       'Registration Date',
     ].join(',');
 
     const lines = rows.map((r) =>
       [
         escapeCsv(r.id),
+        escapeCsv(r.registrationScope || 'course'),
+        escapeCsv(r.registrationSource || r.activationSource || 'paystack'),
         escapeCsv(r.studentName),
         escapeCsv(r.studentEmail),
         escapeCsv(r.whatsappNumber || ''),
         escapeCsv(r.courseCode),
         escapeCsv(r.courseTitle),
+        escapeCsv((r.packageCourseCodes || []).join(' | ')),
         escapeCsv(r.courseValue),
         escapeCsv(r.totalAmountCharged),
         escapeCsv(r.gatewayFee ?? ''),
@@ -3073,7 +3241,7 @@ router.get('/registrations/export', async (req, res) => {
   }
 });
 
-// Payment Records Management
+// Payment Records Management (Single Courses & Registration Packages Unified)
 router.get('/payments', async (req, res) => {
   try {
     const pool = getPool();
@@ -3082,6 +3250,9 @@ router.get('/payments', async (req, res) => {
 
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
     const courseId = typeof req.query.courseId === 'string' ? req.query.courseId.trim() : '';
+    const packageId = typeof req.query.packageId === 'string' ? req.query.packageId.trim() : '';
+    const paymentScope =
+      typeof req.query.paymentScope === 'string' ? req.query.paymentScope.trim() : '';
     const studentId = typeof req.query.studentId === 'string' ? req.query.studentId.trim() : '';
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
@@ -3093,7 +3264,19 @@ router.get('/payments', async (req, res) => {
     }
     if (courseId) {
       values.push(courseId);
-      clauses.push(`p.course_id = $${values.length}`);
+      const idx = values.length;
+      clauses.push(
+        `(p.course_id = $${idx} OR (p.package_id IS NOT NULL AND EXISTS (SELECT 1 FROM registration_package_courses rpc WHERE rpc.package_id = p.package_id AND rpc.course_id = $${idx})))`
+      );
+    }
+    if (packageId) {
+      values.push(packageId);
+      clauses.push(`p.package_id = $${values.length}`);
+    }
+    if (paymentScope === 'package') {
+      clauses.push(`(p.payment_scope = 'package' OR p.package_id IS NOT NULL)`);
+    } else if (paymentScope === 'course') {
+      clauses.push(`(COALESCE(p.payment_scope, 'course') <> 'package' AND p.package_id IS NULL)`);
     }
     if (studentId) {
       values.push(studentId);
@@ -3103,7 +3286,7 @@ router.get('/payments', async (req, res) => {
       values.push(`%${search.toLowerCase()}%`);
       const idx = values.length;
       clauses.push(
-        `(LOWER(COALESCE(u.full_name, '')) LIKE $${idx} OR LOWER(COALESCE(u.email, '')) LIKE $${idx} OR LOWER(COALESCE(p.deleted_student_ref, '')) LIKE $${idx} OR LOWER(p.payment_reference) LIKE $${idx} OR LOWER(COALESCE(p.whatsapp_number, u.whatsapp_number, '')) LIKE $${idx})`
+        `(LOWER(COALESCE(u.full_name, '')) LIKE $${idx} OR LOWER(COALESCE(u.email, '')) LIKE $${idx} OR LOWER(COALESCE(u.registration_code, '')) LIKE $${idx} OR LOWER(COALESCE(p.deleted_student_ref, '')) LIKE $${idx} OR LOWER(p.payment_reference) LIKE $${idx} OR LOWER(COALESCE(p.whatsapp_number, u.whatsapp_number, '')) LIKE $${idx} OR LOWER(COALESCE(rp.name, c.title, '')) LIKE $${idx} OR LOWER(COALESCE(c.code, '')) LIKE $${idx})`
       );
     }
     if (dateFrom) {
@@ -3126,6 +3309,7 @@ router.get('/payments', async (req, res) => {
       courseId: string;
       packageId: string | null;
       packageName: string | null;
+      packageCourseCodes: string[];
       courseCode: string;
       courseTitle: string;
       paymentReference: string;
@@ -3159,6 +3343,21 @@ router.get('/payments', async (req, res) => {
          COALESCE(c.id::text, rp.id::text, '') AS "courseId",
          rp.id AS "packageId",
          rp.name AS "packageName",
+         CASE
+           WHEN rp.id IS NOT NULL THEN COALESCE(
+             (
+               SELECT ARRAY(
+                 SELECT c2.code
+                 FROM registration_package_courses rpc2
+                 INNER JOIN courses c2 ON c2.id = rpc2.course_id
+                 WHERE rpc2.package_id = rp.id
+                 ORDER BY rpc2.sort_order ASC, c2.code ASC
+               )
+             ),
+             ARRAY[]::text[]
+           )
+           ELSE ARRAY[]::text[]
+         END AS "packageCourseCodes",
          CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN 'PACKAGE' ELSE COALESCE(c.code, 'COURSE') END AS "courseCode",
          CASE WHEN p.payment_scope = 'package' OR p.package_id IS NOT NULL THEN COALESCE(rp.name, 'Registration Package') ELSE COALESCE(c.title, 'Course Registration') END AS "courseTitle",
          p.payment_reference AS "paymentReference",
@@ -3507,7 +3706,7 @@ router.get('/users/:id/profile', async (req, res) => {
       [studentId]
     );
 
-    const [paymentsRes, accessMap] = await Promise.all([
+    const [paymentsRes, accessMap, packageRegsRes] = await Promise.all([
       pool.query<{
         id: string;
         paymentScope: 'course' | 'package';
@@ -3569,6 +3768,51 @@ router.get('/users/:id/profile', async (req, res) => {
         [studentId]
       ),
       getStudentCbtAccessMap(studentId, pool),
+      pool.query<{
+        id: string;
+        packageId: string;
+        packageName: string;
+        packagePrice: string;
+        currency: string;
+        registrationSource: 'package_payment' | 'historical_migration' | 'manual_admin_grant';
+        paymentId: string | null;
+        paymentReference: string | null;
+        amountPaid: string | null;
+        migrationBatchId: string | null;
+        registeredAt: Date;
+        courseCodes: string[];
+      }>(
+        `SELECT
+           spr.id,
+           spr.package_id AS "packageId",
+           rp.name AS "packageName",
+           rp.price::text AS "packagePrice",
+           rp.currency,
+           spr.registration_source AS "registrationSource",
+           spr.payment_id AS "paymentId",
+           p.payment_reference AS "paymentReference",
+           p.total_amount_charged::text AS "amountPaid",
+           spr.migration_batch_id AS "migrationBatchId",
+           spr.registered_at AS "registeredAt",
+           COALESCE(
+             (
+               SELECT ARRAY(
+                 SELECT c2.code
+                 FROM registration_package_courses rpc2
+                 INNER JOIN courses c2 ON c2.id = rpc2.course_id
+                 WHERE rpc2.package_id = rp.id
+                 ORDER BY rpc2.sort_order ASC, c2.code ASC
+               )
+             ),
+             ARRAY[]::text[]
+           ) AS "courseCodes"
+         FROM student_package_registrations spr
+         INNER JOIN registration_packages rp ON rp.id = spr.package_id
+         LEFT JOIN payments p ON p.id = spr.payment_id
+         WHERE spr.student_id = $1 AND spr.status = 'active'
+         ORDER BY spr.registered_at DESC`,
+        [studentId]
+      ),
     ]);
 
     const examHistoryRes = await pool.query<{
@@ -3639,6 +3883,8 @@ router.get('/users/:id/profile', async (req, res) => {
               ? 'admin_manual'
               : 'paystack'
             : null,
+        accessSource: centralGrant?.accessSource ?? (isLegacyRegistered ? r.activationSource : null),
+        packageName: centralGrant?.packageName ?? null,
         registeredAt: r.registeredAt ?? centralGrant?.grantedAt ?? null,
         whatsappNumber: r.whatsappNumber,
         paymentStatus: r.paymentStatus ?? (centralGrant ? 'successful' : null),
@@ -3665,6 +3911,12 @@ router.get('/users/:id/profile', async (req, res) => {
         p.settlementVariance !== null ? Number(p.settlementVariance) : null,
     }));
 
+    const packageRegistrations = packageRegsRes.rows.map((pr) => ({
+      ...pr,
+      packagePrice: Number(pr.packagePrice),
+      amountPaid: pr.amountPaid !== null ? Number(pr.amountPaid) : null,
+    }));
+
     const successfulPayments = studentPayments.filter((p) => p.paymentStatus === 'successful');
     const totalAmountPaid = successfulPayments.reduce((acc, p) => acc + p.amount, 0);
     const totalCoursesRegistered = coursesStatus.filter((c) => c.isRegistered).length;
@@ -3672,12 +3924,14 @@ router.get('/users/:id/profile', async (req, res) => {
 
     res.json({
       student: sanitizeUser(userRow),
+      packageRegistrations,
       coursesStatus,
       payments: studentPayments,
       examHistory: examHistoryRes.rows,
       summary: {
         totalPublishedCourses: coursesStatus.length,
         totalCoursesRegistered,
+        totalPackageRegistrations: packageRegistrations.length,
         totalSuccessfulPayments: successfulPayments.length,
         totalAmountPaid,
         totalSubmittedExams: submittedExams.length,
@@ -4255,9 +4509,11 @@ async function createPaymentBackupSnapshot(params: {
   scope: 'manual_snapshot' | 'test_and_stale' | 'full_production_reset';
 }) {
   const pool = getPool();
-  const [payRows, regRows, webhookRows] = await Promise.all([
+  const [payRows, regRows, pkgRegRows, accessGrantRows, webhookRows] = await Promise.all([
     pool.query(`SELECT * FROM payments ORDER BY created_at DESC`),
     pool.query(`SELECT * FROM course_registrations ORDER BY registered_at DESC`),
+    pool.query(`SELECT * FROM student_package_registrations ORDER BY registered_at DESC`),
+    pool.query(`SELECT * FROM student_cbt_access_grants ORDER BY granted_at DESC`),
     pool.query(`SELECT * FROM payment_webhook_events ORDER BY received_at DESC LIMIT 1000`),
   ]);
 
@@ -4304,6 +4560,8 @@ async function createPaymentBackupSnapshot(params: {
         exportedAt: new Date().toISOString(),
         payments: payRows.rows,
         courseRegistrations: regRows.rows,
+        studentPackageRegistrations: pkgRegRows.rows,
+        studentCbtAccessGrants: accessGrantRows.rows,
         paymentWebhookEvents: webhookRows.rows,
       },
       createdBy: params.actorUserId,
@@ -4967,6 +5225,8 @@ router.get('/verification-logs', async (req, res) => {
       typeof req.query.result === 'string' ? req.query.result.trim() : '';
     const courseId =
       typeof req.query.courseId === 'string' ? req.query.courseId.trim() : '';
+    const packageId =
+      typeof req.query.packageId === 'string' ? req.query.packageId.trim() : '';
     const search =
       typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
 
@@ -4981,6 +5241,10 @@ router.get('/verification-logs', async (req, res) => {
       values.push(courseId);
       clauses.push(`pvl.course_id = $${values.length}`);
     }
+    if (packageId) {
+      values.push(packageId);
+      clauses.push(`pvl.package_id = $${values.length}`);
+    }
     if (search) {
       values.push(`%${search}%`);
       const idx = values.length;
@@ -4990,7 +5254,7 @@ router.get('/verification-logs', async (req, res) => {
           OR LOWER(COALESCE(u.email, '')) LIKE $${idx}
           OR LOWER(COALESCE(pvl.paystack_customer_email, '')) LIKE $${idx}
           OR LOWER(COALESCE(c.code, '')) LIKE $${idx}
-          OR LOWER(COALESCE(c.title, '')) LIKE $${idx})`
+          OR LOWER(COALESCE(c.title, rp.name, '')) LIKE $${idx})`
       );
     }
 
@@ -5003,6 +5267,8 @@ router.get('/verification-logs', async (req, res) => {
         studentEmail: string | null;
         paymentId: string | null;
         courseId: string | null;
+        packageId: string | null;
+        packageName: string | null;
         courseCode: string | null;
         courseTitle: string | null;
         paymentReference: string;
@@ -5030,6 +5296,8 @@ router.get('/verification-logs', async (req, res) => {
            u.email AS "studentEmail",
            pvl.payment_id AS "paymentId",
            pvl.course_id AS "courseId",
+           pvl.package_id AS "packageId",
+           rp.name AS "packageName",
            CASE WHEN pvl.package_id IS NOT NULL THEN 'PACKAGE' ELSE c.code END AS "courseCode",
            CASE WHEN pvl.package_id IS NOT NULL THEN rp.name ELSE c.title END AS "courseTitle",
            pvl.payment_reference AS "paymentReference",
@@ -5173,6 +5441,7 @@ router.post('/verification-logs/:id/resolve', async (req, res) => {
       action: z.enum(['approve_activate', 'reject']),
       studentId: z.string().uuid().optional(),
       courseId: z.string().uuid().optional(),
+      packageId: z.string().uuid().optional(),
       resolutionNote: z
         .string()
         .trim()
@@ -5187,6 +5456,7 @@ router.post('/verification-logs/:id/resolve', async (req, res) => {
       action: parsed.action,
       studentId: parsed.studentId,
       courseId: parsed.courseId,
+      packageId: parsed.packageId,
       resolutionNote: parsed.resolutionNote,
       adminUserId: req.user!.id,
       ipAddress: req.ip,
@@ -5396,6 +5666,57 @@ router.post('/gst111/deactivate', async (req, res) => {
       return;
     }
     handleApiError(res, err, 'manually deactivating GST 111 subscription');
+  }
+});
+
+// SUPER ADMIN ONLY: Student Saved Password Lookup & Credential Management
+router.post('/student-credentials/lookup', requireRole('super_admin'), async (req, res) => {
+  try {
+    const schema = z.object({
+      query: z
+        .string()
+        .trim()
+        .min(2, 'Enter at least 2 characters (username, registration number, email, or full name).')
+        .max(160),
+    });
+    const parsed = schema.parse(req.body ?? {});
+    const outcome = await lookupStudentCredentialsForSuperAdmin({
+      query: parsed.query,
+      actorUserId: req.user!.id,
+      ipAddress: req.ip,
+    });
+    res.json(outcome);
+  } catch (err) {
+    handleApiError(res, err, 'looking up student saved password');
+  }
+});
+
+router.post('/student-credentials/:id/set-password', requireRole('super_admin'), async (req, res) => {
+  try {
+    const studentId = z.string().uuid('Valid student ID is required').parse(req.params.id);
+    const schema = z.object({
+      newPassword: z
+        .string()
+        .min(6, 'Password must be at least 6 characters')
+        .max(128, 'Password cannot exceed 128 characters'),
+    });
+    const parsed = schema.parse(req.body ?? {});
+    const match = await setStudentPasswordBySuperAdmin({
+      studentId,
+      newPassword: parsed.newPassword,
+      actorUserId: req.user!.id,
+      ipAddress: req.ip,
+    });
+    res.json({
+      student: match,
+      message: `Saved new password for ${match.fullName} (@${match.username}).`,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Student account not found.') {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    handleApiError(res, err, 'setting student saved password');
   }
 });
 
