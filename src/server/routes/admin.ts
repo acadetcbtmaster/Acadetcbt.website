@@ -114,6 +114,7 @@ import {
   setStudentPasswordBySuperAdmin,
 } from '../lib/studentCredentials.js';
 import {
+  deleteMergedSuspendedStudents,
   mergeStudentAccounts,
   previewStudentMerge,
   StudentMergeError,
@@ -3808,6 +3809,34 @@ router.post('/users/merge', async (req, res) => {
       return;
     }
     handleApiError(res, err, 'merging student accounts');
+  }
+});
+
+router.delete('/users/merged-suspended', async (req, res) => {
+  try {
+    const schema = z.object({
+      studentIds: z.array(z.string().uuid('Invalid student ID.')).optional(),
+      confirmation: z.string().trim().min(1, 'Confirmation is required.'),
+    });
+    const parsed = schema.parse(req.body ?? {});
+    const result = await deleteMergedSuspendedStudents({
+      studentIds: parsed.studentIds,
+      confirmation: parsed.confirmation,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+        role: req.user!.role,
+      },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof StudentMergeError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    handleApiError(res, err, 'deleting already-merged suspended student accounts');
   }
 });
 

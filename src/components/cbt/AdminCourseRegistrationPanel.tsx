@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   ToggleLeft,
   ToggleRight,
+  Trash2,
   UserCheck,
   Users,
   X,
@@ -33,6 +34,7 @@ import type {
   MergeMigrationPreviewResponse,
   MigrationMatchMode,
   MigrationPreviewResponse,
+  PackageDeletePreview,
   PackageStatus,
   RegistrationPackageAdminItem,
   StudentMigrationEditDetail,
@@ -117,6 +119,7 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
   const [mergeIncludeTargetCourses, setMergeIncludeTargetCourses] = useState(true);
   const [mergeIncludeSourceGrants, setMergeIncludeSourceGrants] = useState(true);
   const [mergeRevokeSources, setMergeRevokeSources] = useState(true);
+  const [mergeDeleteSourcePackages, setMergeDeleteSourcePackages] = useState(false);
   const [mergeNote, setMergeNote] = useState('');
   const [mergePreviewLoading, setMergePreviewLoading] = useState(false);
   const [mergePreviewData, setMergePreviewData] =
@@ -134,6 +137,35 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
   const [editUnlockedCourseIds, setEditUnlockedCourseIds] = useState<string[]>([]);
   const [editMigrationNote, setEditMigrationNote] = useState('');
   const [savingEditMigration, setSavingEditMigration] = useState(false);
+
+  // Package Delete Modal state
+  const [deletePkgTarget, setDeletePkgTarget] =
+    useState<RegistrationPackageAdminItem | null>(null);
+  const [deletePkgPreview, setDeletePkgPreview] =
+    useState<PackageDeletePreview | null>(null);
+  const [deletePkgPreviewLoading, setDeletePkgPreviewLoading] = useState(false);
+  const [deletePkgMode, setDeletePkgMode] = useState<'safe' | 'merge' | 'force'>('safe');
+  const [deletePkgMergeTargetId, setDeletePkgMergeTargetId] = useState('');
+  const [deletePkgRevokeGrants, setDeletePkgRevokeGrants] = useState(true);
+  const [deletingPkg, setDeletingPkg] = useState(false);
+
+  // Delete Student Migration / Package Registration Modal state
+  const [deleteMigrationModal, setDeleteMigrationModal] = useState<{
+    studentId: string;
+    studentName: string;
+    registrationId?: string | null;
+    packageName?: string | null;
+    mode: 'single_registration' | 'all_student_migrations';
+  } | null>(null);
+  const [deleteMigRemoveGrants, setDeleteMigRemoveGrants] = useState(true);
+  const [deleteMigIncludePaid, setDeleteMigIncludePaid] = useState(false);
+  const [deletingMigrationRecord, setDeletingMigrationRecord] = useState(false);
+
+  // Delete Migration Batch Log Modal state
+  const [deleteBatchModal, setDeleteBatchModal] =
+    useState<StudentMigrationLogItem | null>(null);
+  const [deleteBatchRollback, setDeleteBatchRollback] = useState(false);
+  const [deletingBatchLog, setDeletingBatchLog] = useState(false);
 
   const loadPackagesAndLogs = useCallback(async () => {
     const [pkgRes, logRes] = await Promise.all([
@@ -312,6 +344,69 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
       });
     } finally {
       setTogglingPkgId(null);
+    }
+  };
+
+  const openDeletePackageModal = async (pkg: RegistrationPackageAdminItem) => {
+    setDeletePkgTarget(pkg);
+    setDeletePkgPreview(null);
+    setDeletePkgPreviewLoading(true);
+    setDeletePkgRevokeGrants(true);
+    const otherPkgs = packages.filter((p) => p.id !== pkg.id);
+    setDeletePkgMergeTargetId(otherPkgs[0]?.id || '');
+    setFeedback(null);
+    try {
+      const preview = await api.admin.packages.getDeletePreview(pkg.id);
+      setDeletePkgPreview(preview);
+      setDeletePkgMode(
+        preview.canSafeDelete ? 'safe' : otherPkgs.length > 0 ? 'merge' : 'force'
+      );
+    } catch (err) {
+      setDeletePkgMode('force');
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to inspect package dependencies.',
+      });
+    } finally {
+      setDeletePkgPreviewLoading(false);
+    }
+  };
+
+  const handleConfirmDeletePackage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletePkgTarget) return;
+    if (deletePkgMode === 'merge' && !deletePkgMergeTargetId) {
+      setFeedback({
+        type: 'err',
+        text: 'Select a target package to transfer existing registrations and payments into.',
+      });
+      return;
+    }
+    setDeletingPkg(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.packages.delete(deletePkgTarget.id, {
+        mode: deletePkgMode,
+        targetPackageId: deletePkgMode === 'merge' ? deletePkgMergeTargetId : undefined,
+        revokeAccessGrants: deletePkgMode === 'force' ? deletePkgRevokeGrants : undefined,
+      });
+      if (editingPkgId === deletePkgTarget.id) {
+        resetPackageForm();
+      }
+      setDeletePkgTarget(null);
+      setDeletePkgPreview(null);
+      setMergeSourcePkgIds((prev) => prev.filter((id) => id !== deletePkgTarget.id));
+      setMergePreviewData(null);
+      setPreviewData(null);
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadPackagesAndLogs(), loadReports(), onUpdated()]);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to delete registration package.',
+      });
+    } finally {
+      setDeletingPkg(false);
     }
   };
 
@@ -557,11 +652,16 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
         extraCourseIds: mergeExtraCourseIds,
         includeTargetPackageCourses: mergeIncludeTargetCourses,
         includeSourceStudentGrants: mergeIncludeSourceGrants,
-        revokeSourcePackages: mergeRevokeSources,
+        revokeSourcePackages: mergeDeleteSourcePackages ? true : mergeRevokeSources,
+        deleteSourcePackages: mergeDeleteSourcePackages,
         note: mergeNote.trim() || undefined,
       });
       setConfirmMergeOpen(false);
       setMergePreviewData(null);
+      if (res.deletedSourcePackagesCount && res.deletedSourcePackagesCount > 0) {
+        setMergeSourcePkgIds([]);
+        setMergeDeleteSourcePackages(false);
+      }
       setFeedback({ type: 'ok', text: res.message });
       await Promise.all([loadPackagesAndLogs(), loadReports(), onUpdated()]);
     } catch (err) {
@@ -574,6 +674,96 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
       });
     } finally {
       setExecutingMerge(false);
+    }
+  };
+
+  const openDeleteStudentMigrationModal = (opts: {
+    studentId: string;
+    studentName: string;
+    registrationId?: string | null;
+    packageName?: string | null;
+    mode: 'single_registration' | 'all_student_migrations';
+  }) => {
+    setDeleteMigrationModal(opts);
+    setDeleteMigRemoveGrants(true);
+    setDeleteMigIncludePaid(false);
+    setFeedback(null);
+  };
+
+  const handleConfirmDeleteStudentMigration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteMigrationModal) return;
+    setDeletingMigrationRecord(true);
+    setFeedback(null);
+    try {
+      const res =
+        deleteMigrationModal.mode === 'single_registration' &&
+        deleteMigrationModal.registrationId
+          ? await api.admin.migration.deletePackageRegistration(
+              deleteMigrationModal.registrationId,
+              deleteMigRemoveGrants
+            )
+          : await api.admin.migration.deleteStudentMigrations(deleteMigrationModal.studentId, {
+              removeGrants: deleteMigRemoveGrants,
+              includePaidPackages: deleteMigIncludePaid,
+            });
+      setFeedback({ type: 'ok', text: res.message });
+      const currentEditingId = editMigrationData?.student.id;
+      const deletedTargetStudentId = deleteMigrationModal.studentId;
+      setDeleteMigrationModal(null);
+
+      await Promise.all([loadPackagesAndLogs(), loadReports(), onUpdated()]);
+      if (currentEditingId && currentEditingId === deletedTargetStudentId) {
+        const refreshed = await api.admin.migration.getStudent(currentEditingId);
+        setEditMigrationData(refreshed);
+        setEditUnlockedCourseIds(refreshed.unlockedCourseIds);
+      }
+      if (mergePreviewData) {
+        await handlePreviewMerge();
+      }
+      if (previewData) {
+        await handlePreviewMigration();
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to delete migrated package record.',
+      });
+    } finally {
+      setDeletingMigrationRecord(false);
+    }
+  };
+
+  const handleConfirmDeleteBatchLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteBatchModal) return;
+    setDeletingBatchLog(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.migration.deleteBatchLog(
+        deleteBatchModal.batchId,
+        deleteBatchRollback
+      );
+      setDeleteBatchModal(null);
+      setDeleteBatchRollback(false);
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadPackagesAndLogs(), loadReports(), onUpdated()]);
+      if (previewData) {
+        await handlePreviewMigration();
+      }
+      if (mergePreviewData) {
+        await handlePreviewMerge();
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to delete migration batch log.',
+      });
+    } finally {
+      setDeletingBatchLog(false);
     }
   };
 
@@ -1030,6 +1220,16 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                                 : 'Activate'}
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          disabled={deletingPkg}
+                          onClick={() => void openDeletePackageModal(pkg)}
+                          className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-extrabold inline-flex items-center gap-1"
+                          title="Delete or merge this registration package"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1169,10 +1369,26 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                         <input
                           type="checkbox"
                           checked={mergeRevokeSources}
+                          disabled={mergeDeleteSourcePackages}
                           onChange={(e) => setMergeRevokeSources(e.target.checked)}
                           className="w-4 h-4 accent-[#0a58ed]"
                         />
                         <span>Replace/revoke superseded source package registrations cleanly</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer font-extrabold text-red-700 dark:text-red-400">
+                        <input
+                          type="checkbox"
+                          checked={mergeDeleteSourcePackages}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setMergeDeleteSourcePackages(next);
+                            if (next) setMergeRevokeSources(true);
+                          }}
+                          className="w-4 h-4 accent-red-600"
+                        />
+                        <span>
+                          Permanently delete merged source package(s) after merge completes
+                        </span>
                       </label>
                     </div>
 
@@ -1301,7 +1517,11 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                           <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 px-3 py-2">
                             <span className="font-bold text-amber-900 dark:text-amber-200">
                               Merge {mergeSelectedStudentIds.length} student(s) into{' '}
-                              {mergePreviewData.targetPackage.name}?
+                              {mergePreviewData.targetPackage.name}
+                              {mergeDeleteSourcePackages
+                                ? ' and permanently delete the merged source package(s)'
+                                : ''}
+                              ?
                             </span>
                             <button
                               type="button"
@@ -1332,7 +1552,7 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                               <th className="px-3 py-2.5">Student</th>
                               <th className="px-3 py-2.5">Source Packages</th>
                               <th className="px-3 py-2.5">Unlocked &amp; New CBTs</th>
-                              <th className="px-3 py-2.5 text-right">Edit</th>
+                              <th className="px-3 py-2.5 text-right">Actions</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1364,12 +1584,32 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                                     {cand.sourcePackages.map((sp) => (
                                       <div
                                         key={`${cand.studentId}-${sp.packageId}`}
-                                        className="font-bold text-slate-700 dark:text-slate-300"
+                                        className="flex flex-wrap items-center gap-1.5 font-bold text-slate-700 dark:text-slate-300"
                                       >
-                                        {sp.packageName}{' '}
-                                        <span className="text-[10px] text-slate-400">
-                                          ({sp.registrationSource})
+                                        <span>
+                                          {sp.packageName}{' '}
+                                          <span className="text-[10px] text-slate-400">
+                                            ({sp.registrationSource})
+                                          </span>
                                         </span>
+                                        {sp.registrationId && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openDeleteStudentMigrationModal({
+                                                studentId: cand.studentId,
+                                                studentName: cand.fullName,
+                                                registrationId: sp.registrationId,
+                                                packageName: sp.packageName,
+                                                mode: 'single_registration',
+                                              })
+                                            }
+                                            className="p-0.5 rounded text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+                                            title={`Delete ${sp.packageName} registration for ${cand.fullName}`}
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                          </button>
+                                        )}
                                       </div>
                                     ))}
                                   </td>
@@ -1393,17 +1633,44 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                                       ))}
                                     </div>
                                   </td>
-                                  <td className="px-3 py-2.5 text-right">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void handleOpenEditStudentMigration(cand.studentId)
-                                      }
-                                      className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
-                                    >
-                                      <SlidersHorizontal className="w-3 h-3" />
-                                      <span>Edit</span>
-                                    </button>
+                                  <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleOpenEditStudentMigration(cand.studentId)
+                                        }
+                                        className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                                      >
+                                        <SlidersHorizontal className="w-3 h-3" />
+                                        <span>Edit</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openDeleteStudentMigrationModal({
+                                            studentId: cand.studentId,
+                                            studentName: cand.fullName,
+                                            registrationId:
+                                              cand.sourcePackages.length === 1
+                                                ? cand.sourcePackages[0].registrationId
+                                                : null,
+                                            packageName: cand.sourcePackages
+                                              .map((s) => s.packageName)
+                                              .join(', '),
+                                            mode:
+                                              cand.sourcePackages.length === 1 &&
+                                              cand.sourcePackages[0].registrationId
+                                                ? 'single_registration'
+                                                : 'all_student_migrations',
+                                          })
+                                        }
+                                        className="px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold inline-flex items-center gap-1"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>Delete</span>
+                                      </button>
+                                    </div>
                                   </td>
                                 </tr>
                               );
@@ -1771,6 +2038,24 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                                   <SlidersHorizontal className="w-3 h-3" />
                                   <span>Edit</span>
                                 </button>
+                                {(cand.alreadyMigratedPackage || cand.alreadyUnlockedCourses.length > 0) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openDeleteStudentMigrationModal({
+                                        studentId: cand.studentId,
+                                        studentName: cand.fullName,
+                                        packageName: previewData.package.name,
+                                        mode: 'all_student_migrations',
+                                      })
+                                    }
+                                    className="ml-1.5 px-2 py-0.5 rounded-md border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-bold inline-flex items-center gap-1"
+                                    title="Delete migrated / merged package records for this student"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Delete</span>
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
@@ -1806,6 +2091,7 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                       <th className="px-3 py-2">CBTs Unlocked</th>
                       <th className="px-3 py-2">Admin</th>
                       <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1845,6 +2131,20 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                         </td>
                         <td className="px-3 py-2 tabular-nums text-slate-500">
                           {new Date(log.createdAt).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteBatchModal(log);
+                              setDeleteBatchRollback(false);
+                            }}
+                            className="px-2 py-1 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-bold inline-flex items-center gap-1"
+                            title="Delete migration batch log"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -2115,6 +2415,31 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                             <KeyRound className="w-3.5 h-3.5" />
                             <span>Grant CBT Access</span>
                           </button>
+                          {(rec.packages.length > 0 || rec.migrationStatus === 'migrated') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openDeleteStudentMigrationModal({
+                                  studentId: rec.studentId,
+                                  studentName: rec.fullName,
+                                  registrationId:
+                                    rec.packages.length === 1
+                                      ? rec.packages[0].registrationId || null
+                                      : null,
+                                  packageName: rec.packages.map((p) => p.packageName).join(', '),
+                                  mode:
+                                    rec.packages.length === 1 && rec.packages[0].registrationId
+                                      ? 'single_registration'
+                                      : 'all_student_migrations',
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 font-extrabold inline-flex items-center gap-1"
+                              title="Delete package registration / merged records for this student"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete Reg</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -2257,28 +2582,29 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                 )}
               </div>
 
-              {editMigrationData.packageRegistrations.filter((p) => p.status === 'active').length >
-                0 && (
+              {editMigrationData.packageRegistrations.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-xs font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-                    Current Active Package Registrations (Optional: check to revoke/replace)
+                    Package Registrations ({editMigrationData.packageRegistrations.length} — Revoke or Delete)
                   </div>
-                  <div className="space-y-1.5">
-                    {editMigrationData.packageRegistrations
-                      .filter((p) => p.status === 'active')
-                      .map((pkgReg) => {
-                        const markedRevoke = editRevokePackageIds.includes(pkgReg.packageId);
-                        const isSelectedTarget = editTargetPackageId === pkgReg.packageId;
-                        return (
-                          <label
-                            key={pkgReg.id}
-                            className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer ${
-                              markedRevoke
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {editMigrationData.packageRegistrations.map((pkgReg) => {
+                      const isRevokedRow = pkgReg.status === 'revoked';
+                      const markedRevoke = editRevokePackageIds.includes(pkgReg.packageId);
+                      const isSelectedTarget = editTargetPackageId === pkgReg.packageId;
+                      return (
+                        <div
+                          key={pkgReg.id}
+                          className={`rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                            isRevokedRow
+                              ? 'border-slate-200 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-800/30'
+                              : markedRevoke
                                 ? 'border-red-300 bg-red-50/70 dark:border-red-800 dark:bg-red-950/30'
                                 : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2">
+                          }`}
+                        >
+                          <label className="flex items-center gap-2 cursor-pointer min-w-0 flex-1">
+                            {!isRevokedRow && (
                               <input
                                 type="checkbox"
                                 disabled={isSelectedTarget}
@@ -2290,27 +2616,50 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                                       : [...prev, pkgReg.packageId]
                                   )
                                 }
-                                className="w-4 h-4 accent-red-600"
+                                className="w-4 h-4 accent-red-600 shrink-0"
                               />
-                              <span>
-                                <span className="font-extrabold text-slate-900 dark:text-white">
-                                  {pkgReg.packageName}
-                                </span>{' '}
-                                <span className="text-slate-500">
-                                  ({pkgReg.registrationSource} · {pkgReg.packageCourseCodes.join(', ')})
-                                </span>
+                            )}
+                            <span className="min-w-0">
+                              <span className="font-extrabold text-slate-900 dark:text-white">
+                                {pkgReg.packageName}
+                              </span>{' '}
+                              <span className="text-slate-500">
+                                ({pkgReg.registrationSource} · {pkgReg.status} ·{' '}
+                                {pkgReg.packageCourseCodes.join(', ')})
                               </span>
                             </span>
-                            <span className="text-[11px] font-bold text-slate-500">
-                              {isSelectedTarget
-                                ? 'Target Package'
-                                : markedRevoke
-                                  ? 'Will Revoke'
-                                  : 'Keep Active'}
-                            </span>
                           </label>
-                        );
-                      })}
+                          <div className="flex items-center gap-2 shrink-0">
+                            {!isRevokedRow && (
+                              <span className="text-[11px] font-bold text-slate-500">
+                                {isSelectedTarget
+                                  ? 'Target Package'
+                                  : markedRevoke
+                                    ? 'Will Revoke'
+                                    : 'Active'}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openDeleteStudentMigrationModal({
+                                  studentId: editMigrationData.student.id,
+                                  studentName: editMigrationData.student.fullName,
+                                  registrationId: pkgReg.id,
+                                  packageName: pkgReg.packageName,
+                                  mode: 'single_registration',
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-bold inline-flex items-center gap-1"
+                              title="Permanently delete this package registration record"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -2434,22 +2783,409 @@ export const AdminCourseRegistrationPanel: React.FC<AdminCourseRegistrationPanel
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
                   disabled={savingEditMigration}
-                  onClick={() => setEditMigrationData(null)}
+                  onClick={() =>
+                    openDeleteStudentMigrationModal({
+                      studentId: editMigrationData.student.id,
+                      studentName: editMigrationData.student.fullName,
+                      mode: 'all_student_migrations',
+                    })
+                  }
+                  className="px-3 py-2 rounded-xl border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete All Migrated Records</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingEditMigration}
+                    onClick={() => setEditMigrationData(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEditMigration}
+                    className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    {savingEditMigration && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Save Migrated Courses &amp; Package</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete / Merge-Delete Registration Package Modal */}
+      {deletePkgTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-[1px] overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden my-6">
+            <div className="bg-red-700 text-white px-4 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4" />
+                <h4 className="text-sm sm:text-base font-extrabold">
+                  Delete Registration Package
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={deletingPkg}
+                onClick={() => setDeletePkgTarget(null)}
+                className="p-1 rounded-lg hover:bg-white/15"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDeletePackage} className="p-4 sm:p-5 space-y-4 text-xs sm:text-sm">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3">
+                <div className="font-extrabold text-slate-900 dark:text-white">
+                  {deletePkgTarget.name}
+                </div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  {formatCurrency(deletePkgTarget.price, deletePkgTarget.currency)} ·{' '}
+                  {deletePkgTarget.courses.map((c) => c.code).join(', ')}
+                </div>
+              </div>
+
+              {deletePkgPreviewLoading ? (
+                <div className="py-4 flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#0a58ed]" />
+                  <span>Inspecting attached registrations, payments, and CBT grants...</span>
+                </div>
+              ) : (
+                deletePkgPreview && (
+                  <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-2">
+                      <div className="text-[11px] text-slate-500">Active / Revoked Regs</div>
+                      <div className="font-extrabold">
+                        {deletePkgPreview.dependencies.activeRegistrationsCount} /{' '}
+                        {deletePkgPreview.dependencies.revokedRegistrationsCount}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-2">
+                      <div className="text-[11px] text-slate-500">Payments / Grants</div>
+                      <div className="font-extrabold">
+                        {deletePkgPreview.dependencies.paymentsCount} /{' '}
+                        {deletePkgPreview.dependencies.totalAccessGrantsCount}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-2">
+                      <div className="text-[11px] text-slate-500">Migration Logs</div>
+                      <div className="font-extrabold">
+                        {deletePkgPreview.dependencies.migrationLogsCount}
+                      </div>
+                    </div>
+                  </div>
+                )
+              )}
+
+              <div className="space-y-2 text-xs">
+                <label className="block font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                  Select Deletion Mode
+                </label>
+
+                <label
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
+                    deletePkgMode === 'safe'
+                      ? 'border-[#0a58ed] bg-blue-50/70 dark:bg-blue-950/30'
+                      : 'border-slate-200 dark:border-slate-700'
+                  } ${deletePkgPreview && !deletePkgPreview.canSafeDelete ? 'opacity-50' : ''}`}
+                >
+                  <input
+                    type="radio"
+                    name="pkgDeleteMode"
+                    value="safe"
+                    checked={deletePkgMode === 'safe'}
+                    disabled={Boolean(deletePkgPreview && !deletePkgPreview.canSafeDelete)}
+                    onChange={() => setDeletePkgMode('safe')}
+                    className="mt-0.5 accent-[#0a58ed]"
+                  />
+                  <span>
+                    <span className="font-extrabold block">Safe Delete (Unused Package Only)</span>
+                    <span className="text-slate-500">
+                      Only allowed when no student registrations, payments, CBT grants, or migration logs exist.
+                    </span>
+                  </span>
+                </label>
+
+                {packages.filter((p) => p.id !== deletePkgTarget.id).length > 0 && (
+                  <label
+                    className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
+                      deletePkgMode === 'merge'
+                        ? 'border-[#0a58ed] bg-blue-50/70 dark:bg-blue-950/30'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="pkgDeleteMode"
+                      value="merge"
+                      checked={deletePkgMode === 'merge'}
+                      onChange={() => setDeletePkgMode('merge')}
+                      className="mt-0.5 accent-[#0a58ed]"
+                    />
+                    <span className="flex-1 space-y-2">
+                      <span>
+                        <span className="font-extrabold block">
+                          Merge into Another Package &amp; Delete
+                        </span>
+                        <span className="text-slate-500">
+                          Moves all student registrations, CBT grants, payments, and migration logs cleanly into the target package before deleting this one.
+                        </span>
+                      </span>
+                      {deletePkgMode === 'merge' && (
+                        <select
+                          value={deletePkgMergeTargetId}
+                          onChange={(e) => setDeletePkgMergeTargetId(e.target.value)}
+                          required
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
+                        >
+                          {packages
+                            .filter((p) => p.id !== deletePkgTarget.id)
+                            .map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.courses.map((c) => c.code).join(', ')})
+                              </option>
+                            ))}
+                        </select>
+                      )}
+                    </span>
+                  </label>
+                )}
+
+                <label
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer ${
+                    deletePkgMode === 'force'
+                      ? 'border-red-500 bg-red-50/70 dark:bg-red-950/30'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="pkgDeleteMode"
+                    value="force"
+                    checked={deletePkgMode === 'force'}
+                    onChange={() => setDeletePkgMode('force')}
+                    className="mt-0.5 accent-red-600"
+                  />
+                  <span className="flex-1 space-y-2">
+                    <span>
+                      <span className="font-extrabold text-red-700 dark:text-red-400 block">
+                        Force Permanently Delete Package
+                      </span>
+                      <span className="text-slate-500">
+                        Removes this package, its student package registrations, and its migration logs. Financial Paystack payment history is preserved in the main ledger.
+                      </span>
+                    </span>
+                    {deletePkgMode === 'force' && (
+                      <label className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={deletePkgRevokeGrants}
+                          onChange={(e) => setDeletePkgRevokeGrants(e.target.checked)}
+                          className="w-4 h-4 accent-red-600"
+                        />
+                        <span>Also remove CBT course grants unlocked by this package</span>
+                      </label>
+                    )}
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={deletingPkg}
+                  onClick={() => setDeletePkgTarget(null)}
                   className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={savingEditMigration}
-                  className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                  disabled={
+                    deletingPkg ||
+                    deletePkgPreviewLoading ||
+                    (deletePkgMode === 'merge' && !deletePkgMergeTargetId)
+                  }
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  {savingEditMigration && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Save Migrated Courses &amp; Package</span>
+                  {deletingPkg && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {deletePkgMode === 'merge'
+                      ? 'Merge & Delete Package'
+                      : deletePkgMode === 'force'
+                        ? 'Force Delete Package'
+                        : 'Delete Package'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Already-Merged / Migrated Student Package Registration Modal */}
+      {deleteMigrationModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+            <div className="bg-red-700 text-white px-4 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4" />
+                <h4 className="text-sm font-extrabold">
+                  {deleteMigrationModal.mode === 'single_registration'
+                    ? 'Delete Package Registration Record'
+                    : 'Delete Migrated / Merged Student Records'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={deletingMigrationRecord}
+                onClick={() => setDeleteMigrationModal(null)}
+                className="p-1 rounded-lg hover:bg-white/15"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleConfirmDeleteStudentMigration}
+              className="p-4 space-y-3.5 text-xs sm:text-sm"
+            >
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800 p-3 space-y-1">
+                <div className="font-extrabold text-slate-900 dark:text-white">
+                  {deleteMigrationModal.studentName}
+                </div>
+                {deleteMigrationModal.packageName && (
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    Package(s): <span className="font-bold">{deleteMigrationModal.packageName}</span>
+                  </div>
+                )}
+              </div>
+
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Historical Paystack transaction rows are preserved in the financial ledger. Choose whether to also lock CBT courses granted by this registration/migration.
+              </p>
+
+              <div className="space-y-2 text-xs">
+                <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={deleteMigRemoveGrants}
+                    onChange={(e) => setDeleteMigRemoveGrants(e.target.checked)}
+                    className="w-4 h-4 accent-red-600"
+                  />
+                  <span>Also remove unlocked CBT course grants tied to this package/migration</span>
+                </label>
+
+                {deleteMigrationModal.mode === 'all_student_migrations' && (
+                  <label className="flex items-center gap-2 font-semibold cursor-pointer text-amber-800 dark:text-amber-300">
+                    <input
+                      type="checkbox"
+                      checked={deleteMigIncludePaid}
+                      onChange={(e) => setDeleteMigIncludePaid(e.target.checked)}
+                      className="w-4 h-4 accent-amber-600"
+                    />
+                    <span>
+                      Include paid package registrations too (not just migrated / revoked records)
+                    </span>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={deletingMigrationRecord}
+                  onClick={() => setDeleteMigrationModal(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingMigrationRecord}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  {deletingMigrationRecord && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Confirm Delete</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Migration / Merge Batch Log Modal */}
+      {deleteBatchModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+            <div className="bg-red-700 text-white px-4 py-3.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4" />
+                <h4 className="text-sm font-extrabold">Delete Migration / Merge Batch</h4>
+              </div>
+              <button
+                type="button"
+                disabled={deletingBatchLog}
+                onClick={() => setDeleteBatchModal(null)}
+                className="p-1 rounded-lg hover:bg-white/15"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDeleteBatchLog} className="p-4 space-y-3.5 text-xs sm:text-sm">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800 p-3 space-y-1">
+                <div className="font-extrabold text-slate-900 dark:text-white">
+                  {deleteBatchModal.packageName} ({deleteBatchModal.matchMode.toUpperCase()})
+                </div>
+                <div className="font-mono text-[11px] text-slate-500">
+                  Batch ID: {deleteBatchModal.batchId}
+                </div>
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  {deleteBatchModal.migratedStudentsCount} student(s) ·{' '}
+                  {deleteBatchModal.grantedCbtCount} CBT unlock(s)
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2 text-xs font-semibold text-red-700 dark:text-red-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteBatchRollback}
+                  onChange={(e) => setDeleteBatchRollback(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-red-600"
+                />
+                <span>
+                  Also roll back &amp; delete package registrations and CBT grants created in this batch
+                </span>
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={deletingBatchLog}
+                  onClick={() => setDeleteBatchModal(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingBatchLog}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  {deletingBatchLog && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{deleteBatchRollback ? 'Roll Back & Delete Batch' : 'Delete Batch Log'}</span>
                 </button>
               </div>
             </form>

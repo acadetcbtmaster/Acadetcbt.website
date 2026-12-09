@@ -15,6 +15,13 @@ import {
   previewMergeMigratedPackages,
   updateRegistrationPackage,
 } from '../lib/coursePackages.js';
+import {
+  deleteMigrationBatchLog,
+  deleteRegistrationPackage,
+  deleteStudentMigratedRecords,
+  deleteStudentPackageRegistration,
+  previewPackageDelete,
+} from '../lib/packageDeleteCleanup.js';
 import { handleApiError, requireAuth, requireRole } from '../middleware/auth.js';
 
 const router = Router();
@@ -78,6 +85,7 @@ const mergeMigrationPreviewSchema = z.object({
 
 const mergeMigrationExecuteSchema = mergeMigrationPreviewSchema.extend({
   revokeSourcePackages: z.boolean().optional(),
+  deleteSourcePackages: z.boolean().optional(),
   note: z.string().trim().max(400).optional(),
 });
 
@@ -156,6 +164,60 @@ router.patch('/packages/:id/status', async (req, res) => {
       return;
     }
     handleApiError(res, err, 'updating registration package status');
+  }
+});
+
+router.get('/packages/:id/delete-preview', async (req, res) => {
+  try {
+    const packageId = z.string().uuid('Valid package ID is required').parse(req.params.id);
+    const preview = await previewPackageDelete(packageId);
+    res.json(preview);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'previewing registration package delete');
+  }
+});
+
+router.delete('/packages/:id', async (req, res) => {
+  try {
+    const packageId = z.string().uuid('Valid package ID is required').parse(req.params.id);
+    const bodySchema = z.object({
+      mode: z.enum(['safe', 'merge', 'force']).default('safe'),
+      targetPackageId: z.string().uuid('Invalid target package ID').optional(),
+      revokeAccessGrants: z.boolean().optional(),
+    });
+    const parsed = bodySchema.parse({
+      mode:
+        typeof req.query.mode === 'string'
+          ? req.query.mode
+          : req.body?.mode ?? 'safe',
+      targetPackageId:
+        typeof req.query.targetPackageId === 'string'
+          ? req.query.targetPackageId
+          : req.body?.targetPackageId,
+      revokeAccessGrants:
+        typeof req.query.revokeAccessGrants === 'string'
+          ? req.query.revokeAccessGrants !== 'false'
+          : req.body?.revokeAccessGrants,
+    });
+    const result = await deleteRegistrationPackage({
+      packageId,
+      mode: parsed.mode,
+      targetPackageId: parsed.targetPackageId,
+      revokeAccessGrants: parsed.revokeAccessGrants,
+      admin: { id: req.user!.id, fullName: req.user!.fullName },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'deleting registration package');
   }
 });
 
@@ -276,6 +338,7 @@ router.post('/migration/merge', async (req, res) => {
       includeTargetPackageCourses: parsed.includeTargetPackageCourses,
       includeSourceStudentGrants: parsed.includeSourceStudentGrants,
       revokeSourcePackages: parsed.revokeSourcePackages,
+      deleteSourcePackages: parsed.deleteSourcePackages,
       note: parsed.note,
       admin: {
         id: req.user!.id,
@@ -294,12 +357,89 @@ router.post('/migration/merge', async (req, res) => {
   }
 });
 
+router.delete('/migration/package-registration/:registrationId', async (req, res) => {
+  try {
+    const registrationId = z
+      .string()
+      .uuid('Valid registrationId is required')
+      .parse(req.params.registrationId);
+    const removeGrants =
+      typeof req.query.removeGrants === 'string'
+        ? req.query.removeGrants !== 'false'
+        : req.body?.removeGrants !== false;
+    const result = await deleteStudentPackageRegistration({
+      registrationId,
+      removeGrants,
+      admin: { id: req.user!.id, fullName: req.user!.fullName },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'deleting student package registration');
+  }
+});
+
+router.delete('/migration/student/:studentId', async (req, res) => {
+  try {
+    const studentId = z.string().uuid('Valid studentId is required').parse(req.params.studentId);
+    const removeGrants =
+      typeof req.query.removeGrants === 'string'
+        ? req.query.removeGrants !== 'false'
+        : req.body?.removeGrants !== false;
+    const includePaidPackages =
+      typeof req.query.includePaidPackages === 'string'
+        ? req.query.includePaidPackages === 'true'
+        : Boolean(req.body?.includePaidPackages);
+    const result = await deleteStudentMigratedRecords({
+      studentId,
+      removeGrants,
+      includePaidPackages,
+      admin: { id: req.user!.id, fullName: req.user!.fullName },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'deleting student migration records');
+  }
+});
+
 router.get('/migration/logs', async (_req, res) => {
   try {
     const logs = await listStudentMigrationLogs(50);
     res.json({ logs });
   } catch (err) {
     handleApiError(res, err, 'listing student migration logs');
+  }
+});
+
+router.delete('/migration/logs/:batchId', async (req, res) => {
+  try {
+    const batchId = z.string().uuid('Valid batchId is required').parse(req.params.batchId);
+    const rollbackRegistrations =
+      typeof req.query.rollbackRegistrations === 'string'
+        ? req.query.rollbackRegistrations === 'true'
+        : Boolean(req.body?.rollbackRegistrations);
+    const result = await deleteMigrationBatchLog({
+      batchId,
+      rollbackRegistrations,
+      admin: { id: req.user!.id, fullName: req.user!.fullName },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof PackageValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code, ...(err.details || {}) });
+      return;
+    }
+    handleApiError(res, err, 'deleting migration batch log');
   }
 });
 

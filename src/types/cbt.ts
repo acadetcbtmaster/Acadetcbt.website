@@ -1601,6 +1601,7 @@ export interface AdminRegistrationReportRecord {
   registrationCode: string | null;
   whatsappNumber: string | null;
   packages: Array<{
+    registrationId?: string;
     packageId: string;
     packageName: string;
     source: string;
@@ -1685,6 +1686,7 @@ export interface MergeMigrationCandidate {
   email: string;
   registrationCode: string | null;
   sourcePackages: Array<{
+    registrationId?: string;
     packageId: string;
     packageName: string;
     registrationSource: string;
@@ -1717,6 +1719,87 @@ export interface MergeMigrationExecuteResponse {
   grantedCbtCount: number;
   relinkedGrantsCount: number;
   revokedSourceRegsCount: number;
+  deletedSourcePackagesCount?: number;
+  message: string;
+}
+
+export interface PackageDeletePreview {
+  package: {
+    id: string;
+    name: string;
+    status: string;
+    price: number;
+    currency: string;
+  };
+  dependencies: {
+    attachedCoursesCount: number;
+    activeRegistrationsCount: number;
+    revokedRegistrationsCount: number;
+    paymentsCount: number;
+    activeAccessGrantsCount: number;
+    totalAccessGrantsCount: number;
+    migrationLogsCount: number;
+  };
+  canSafeDelete: boolean;
+}
+
+export interface PackageDeleteResult {
+  deletedId: string;
+  name: string;
+  mode: 'safe' | 'merge' | 'force';
+  targetPackageId?: string | null;
+  targetPackageName?: string | null;
+  summary: {
+    registrationsMoved: number;
+    registrationsConsolidated: number;
+    registrationsDeleted: number;
+    grantsMoved: number;
+    grantsDeleted: number;
+    grantsDetached: number;
+    paymentsMoved: number;
+    paymentsDetached: number;
+    migrationLogsMoved: number;
+    migrationLogsDeleted: number;
+  };
+  message: string;
+}
+
+export interface DeletePackageRegistrationResult {
+  deletedRegistrationId: string;
+  studentId: string;
+  studentName: string;
+  packageId: string;
+  packageName: string;
+  grantsDeleted: number;
+  grantsDetached: number;
+  message: string;
+}
+
+export interface DeleteStudentMigrationRecordsResult {
+  studentId: string;
+  studentName: string;
+  registrationsDeleted: number;
+  grantsDeleted: number;
+  message: string;
+}
+
+export interface DeleteMigrationBatchResult {
+  batchId: string;
+  logsDeleted: number;
+  registrationsRolledBack: number;
+  grantsRolledBack: number;
+  message: string;
+}
+
+export interface DeleteMergedSuspendedStudentsResult {
+  deletedCount: number;
+  anonymizedPaymentsCount: number;
+  deletedUsers: Array<{
+    id: string;
+    fullName: string;
+    email: string;
+    registrationCode: string | null;
+  }>;
   message: string;
 }
 

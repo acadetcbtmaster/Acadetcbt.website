@@ -777,3 +777,117 @@ export async function mergeStudentAccounts(params: {
     message: `Merged ${sourceStudents.length} student account(s) into ${targetStudent.fullName} (${summary.paymentsMoved} payment(s), ${summary.courseRegistrationsMoved + summary.courseRegistrationsConsolidated} course reg(s), ${summary.packageRegistrationsMoved + summary.packageRegistrationsConsolidated} package reg(s), ${summary.examSessionsMoved} exam(s)) and ${actionLabel}.`,
   };
 }
+
+export async function deleteMergedSuspendedStudents(params: {
+  studentIds?: string[];
+  confirmation: string;
+  admin: { id: string; fullName: string; email: string; role: string };
+  ipAddress?: string | null;
+}) {
+  if (params.confirmation.trim().toUpperCase() !== 'DELETE') {
+    throw new StudentMergeError(
+      'Type DELETE to confirm removing already-merged suspended student accounts.',
+      400,
+      'CONFIRMATION_REQUIRED'
+    );
+  }
+
+  const pool = getPool();
+  const client = await pool.connect();
+
+  let deletedUsers: Array<{ id: string; fullName: string; email: string; registrationCode: string | null }> = [];
+  let anonymizedPaymentsCount = 0;
+
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('acadet_student_merge'))`);
+
+    const targetIdsFilter =
+      params.studentIds && params.studentIds.length > 0
+        ? Array.from(new Set(params.studentIds)).filter((id) => id !== params.admin.id)
+        : null;
+
+    const candidatesRes = await client.query<{
+      id: string;
+      fullName: string;
+      email: string;
+      registrationCode: string | null;
+    }>(
+      `SELECT
+         id,
+         full_name AS "fullName",
+         email,
+         registration_code AS "registrationCode"
+       FROM users
+       WHERE role = 'student'
+         AND id <> $1
+         AND is_active = FALSE
+         AND account_status = 'suspended'
+         AND COALESCE(suspended_reason, '') ILIKE 'Merged into%'
+         ${targetIdsFilter ? 'AND id = ANY($2::uuid[])' : ''}
+       FOR UPDATE`,
+      targetIdsFilter ? [params.admin.id, targetIdsFilter] : [params.admin.id]
+    );
+
+    deletedUsers = candidatesRes.rows;
+    if (deletedUsers.length === 0) {
+      await client.query('COMMIT');
+      return {
+        deletedCount: 0,
+        anonymizedPaymentsCount: 0,
+        deletedUsers: [],
+        message: 'No already-merged suspended duplicate student accounts were found to delete.',
+      };
+    }
+
+    const ids = deletedUsers.map((u) => u.id);
+
+    await client.query(`DELETE FROM course_registrations WHERE student_id = ANY($1::uuid[])`, [ids]);
+    await client.query(`DELETE FROM student_cbt_access_grants WHERE student_id = ANY($1::uuid[])`, [ids]);
+    await client.query(`DELETE FROM student_package_registrations WHERE student_id = ANY($1::uuid[])`, [ids]);
+    await client.query(`DELETE FROM exam_sessions WHERE user_id = ANY($1::uuid[])`, [ids]);
+    await client.query(`DELETE FROM notification_reads WHERE user_id = ANY($1::uuid[])`, [ids]);
+    await client.query(`DELETE FROM notifications WHERE recipient_user_id = ANY($1::uuid[])`, [ids]);
+
+    const payRes = await client.query(
+      `UPDATE payments
+       SET student_id = NULL,
+           whatsapp_number = NULL,
+           deleted_student_ref = 'DEL-MERGED-' || UPPER(LEFT(student_id::text, 8)),
+           gateway_response = jsonb_strip_nulls(COALESCE(gateway_response, '{}'::jsonb) - 'metadata'),
+           updated_at = NOW()
+       WHERE student_id = ANY($1::uuid[])`,
+      [ids]
+    );
+    anonymizedPaymentsCount = payRes.rowCount ?? 0;
+
+    await client.query(`DELETE FROM users WHERE id = ANY($1::uuid[])`, [ids]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  await writeAuditLog({
+    actorUserId: params.admin.id,
+    action: 'admin.user.delete_merged_suspended',
+    entityType: 'user',
+    entityId: params.admin.id,
+    metadata: {
+      deletedCount: deletedUsers.length,
+      deletedEmails: deletedUsers.map((u) => u.email),
+      anonymizedPaymentsCount,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return {
+    deletedCount: deletedUsers.length,
+    anonymizedPaymentsCount,
+    deletedUsers,
+    message: `Permanently deleted ${deletedUsers.length} already-merged duplicate student account(s).`,
+  };
+}
+

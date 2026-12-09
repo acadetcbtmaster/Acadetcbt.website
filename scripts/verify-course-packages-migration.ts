@@ -22,6 +22,13 @@ import {
   previewMergeMigratedPackages,
   updateRegistrationPackage,
 } from '../src/server/lib/coursePackages.js';
+import {
+  deleteMigrationBatchLog,
+  deleteRegistrationPackage,
+  deleteStudentMigratedRecords,
+  deleteStudentPackageRegistration,
+  previewPackageDelete,
+} from '../src/server/lib/packageDeleteCleanup.js';
 import { signAuthToken } from '../src/server/lib/jwt.js';
 import {
   decryptStudentCredential,
@@ -101,6 +108,12 @@ async function verifyCoursePackagesAndMigration() {
   assert.ok(adminPkgRouteSrc.includes("router.post('/migration/merge/preview'"));
   assert.ok(adminPkgRouteSrc.includes("router.post('/migration/merge'"));
   assert.ok(adminPkgRouteSrc.includes("router.get('/registration-reports'"));
+  assert.ok(adminPkgRouteSrc.includes("router.get('/packages/:id/delete-preview'"));
+  assert.ok(adminPkgRouteSrc.includes("router.delete('/packages/:id'"));
+  assert.ok(adminPkgRouteSrc.includes("router.delete('/migration/package-registration/:registrationId'"));
+  assert.ok(adminPkgRouteSrc.includes("router.delete('/migration/student/:studentId'"));
+  assert.ok(adminPkgRouteSrc.includes("router.delete('/migration/logs/:batchId'"));
+  assert.ok(adminPkgRouteSrc.includes('deleteSourcePackages'));
 
   // Student credential vault strictly locked to super_admin + role='student' + AES-256-GCM
   assert.ok(credSvcSrc.includes('aes-256-gcm'));
@@ -203,6 +216,7 @@ async function verifyCoursePackagesAndMigration() {
         '/api/catalog/packages',
         '/api/catalog/my-registrations',
         '/api/admin/packages',
+        `/api/admin/packages/${crypto.randomUUID()}/delete-preview`,
         '/api/admin/migration/logs',
         `/api/admin/migration/student/${crypto.randomUUID()}`,
         '/api/admin/registration-reports',
@@ -215,11 +229,15 @@ async function verifyCoursePackagesAndMigration() {
       const gatedPosts: Array<[string, Record<string, unknown>, string?]> = [
         ['/api/payments/initialize-package', { packageId: crypto.randomUUID(), whatsappNumber: '+2348012345678' }],
         ['/api/admin/packages', { name: 'Test', price: 2000, courseIds: [] }],
+        [`/api/admin/packages/${crypto.randomUUID()}`, { mode: 'safe' }, 'DELETE'],
         ['/api/admin/migration/preview', { packageId: crypto.randomUUID(), courseIds: [crypto.randomUUID()], matchMode: 'any' }],
         ['/api/admin/migration/grant', { packageId: crypto.randomUUID(), courseIds: [crypto.randomUUID()], matchMode: 'any' }],
         [`/api/admin/migration/student/${crypto.randomUUID()}`, { unlockedCourseIds: [] }, 'PATCH'],
+        [`/api/admin/migration/student/${crypto.randomUUID()}`, { removeGrants: true }, 'DELETE'],
+        [`/api/admin/migration/package-registration/${crypto.randomUUID()}`, { removeGrants: true }, 'DELETE'],
+        [`/api/admin/migration/logs/${crypto.randomUUID()}`, { rollbackRegistrations: false }, 'DELETE'],
         ['/api/admin/migration/merge/preview', { sourcePackageIds: [crypto.randomUUID()], targetPackageId: crypto.randomUUID() }],
-        ['/api/admin/migration/merge', { sourcePackageIds: [crypto.randomUUID()], targetPackageId: crypto.randomUUID() }],
+        ['/api/admin/migration/merge', { sourcePackageIds: [crypto.randomUUID()], targetPackageId: crypto.randomUUID(), deleteSourcePackages: true }],
         ['/api/admin/cbt-access/manual-grant', { studentId: crypto.randomUUID(), courseId: crypto.randomUUID() }],
         ['/api/admin/student-credentials/lookup', { query: 'test' }],
         [`/api/admin/student-credentials/${crypto.randomUUID()}/set-password`, { newPassword: 'TestPassword123' }],
@@ -608,6 +626,61 @@ async function verifyCoursePackagesAndMigration() {
           await pool.query(`DELETE FROM audit_logs WHERE actor_user_id = $1`, [superAdminId]);
           await pool.query(`DELETE FROM users WHERE id = $1`, [superAdminId]);
         }
+
+        // Verify deleteRegistrationPackage (safe & force modes), deleteStudentPackageRegistration, deleteStudentMigratedRecords, and deleteMigrationBatchLog
+        const deletePreviewBefore = await previewPackageDelete(pkgInactiveId);
+        assert.ok(deletePreviewBefore.dependencies.revokedRegistrationsCount >= 0);
+
+        const deletedInactivePkg = await deleteRegistrationPackage({
+          packageId: pkgInactiveId,
+          mode: 'force',
+          revokeAccessGrants: false,
+          admin: { id: adminId, fullName: 'Test Admin' },
+        });
+        assert.equal(deletedInactivePkg.deletedId, pkgInactiveId);
+
+        const migDetailAfterDeletePkg = await getStudentMigrationDetails(paidStudentId);
+        const activeRegForTarget = migDetailAfterDeletePkg.packageRegistrations.find(
+          (r) => r.packageId === pkgId && r.status === 'active'
+        );
+        assert.ok(activeRegForTarget, 'Expected active package registration on pkgId before single delete test');
+
+        const singleRegDelete = await deleteStudentPackageRegistration({
+          registrationId: activeRegForTarget.id,
+          removeGrants: false,
+          admin: { id: adminId, fullName: 'Test Admin' },
+        });
+        assert.equal(singleRegDelete.deletedRegistrationId, activeRegForTarget.id);
+
+        const clearStudentRecords = await deleteStudentMigratedRecords({
+          studentId: paidStudentId,
+          removeGrants: true,
+          admin: { id: adminId, fullName: 'Test Admin' },
+        });
+        assert.ok(clearStudentRecords.grantsDeleted >= 1);
+        assert.equal(await hasStudentCourseAccess(paidStudentId, c2Id), false);
+
+        const batchDeleteRes = await deleteMigrationBatchLog({
+          batchId: grant1.batchId,
+          rollbackRegistrations: false,
+          admin: { id: adminId, fullName: 'Test Admin' },
+        });
+        assert.equal(batchDeleteRes.batchId, grant1.batchId);
+
+        const deletedTargetPkg = await deleteRegistrationPackage({
+          packageId: pkgId,
+          mode: 'force',
+          revokeAccessGrants: true,
+          admin: { id: adminId, fullName: 'Test Admin' },
+        });
+        assert.equal(deletedTargetPkg.deletedId, pkgId);
+
+        // Historical payment row for paidStudentId must STILL exist cleanly!
+        const finalPayCheck = await pool.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM payments WHERE student_id = $1`,
+          [paidStudentId]
+        );
+        assert.equal(finalPayCheck.rows[0].cnt, 1);
       } finally {
         // Clean up temporary test entities cleanly in FK-safe order
         await pool.query(

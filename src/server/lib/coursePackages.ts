@@ -1625,7 +1625,13 @@ export async function getAdminRegistrationReports(filters: {
     email: string;
     registrationCode: string | null;
     whatsappNumber: string | null;
-    packages: Array<{ packageId: string; packageName: string; source: string; registeredAt: string }>;
+    packages: Array<{
+      registrationId: string;
+      packageId: string;
+      packageName: string;
+      source: string;
+      registeredAt: string;
+    }>;
     unlockedCoursesCount: number;
     unlockedCourseCodes: string[];
     successfulPaymentsCount: number;
@@ -1647,6 +1653,7 @@ export async function getAdminRegistrationReports(filters: {
          (
            SELECT jsonb_agg(
              jsonb_build_object(
+               'registrationId', spr.id,
                'packageId', spr.package_id,
                'packageName', rp.name,
                'source', spr.registration_source,
@@ -2335,7 +2342,12 @@ export interface MergeMigrationCandidate {
   fullName: string;
   email: string;
   registrationCode: string | null;
-  sourcePackages: Array<{ packageId: string; packageName: string; registrationSource: string }>;
+  sourcePackages: Array<{
+    registrationId: string;
+    packageId: string;
+    packageName: string;
+    registrationSource: string;
+  }>;
   existingUnlockedCourses: Array<{ id: string; code: string; title: string }>;
   newCoursesToUnlock: Array<{ id: string; code: string; title: string }>;
   alreadyHasTargetPackage: boolean;
@@ -2400,6 +2412,7 @@ export async function previewMergeMigratedPackages(params: {
       : null;
 
   const affectedRegsRes = await pool.query<{
+    registrationId: string;
     studentId: string;
     fullName: string;
     email: string;
@@ -2409,6 +2422,7 @@ export async function previewMergeMigratedPackages(params: {
     registrationSource: string;
   }>(
     `SELECT
+       spr.id AS "registrationId",
        spr.student_id AS "studentId",
        u.full_name AS "fullName",
        u.email,
@@ -2433,7 +2447,12 @@ export async function previewMergeMigratedPackages(params: {
       fullName: string;
       email: string;
       registrationCode: string | null;
-      sourcePackages: Array<{ packageId: string; packageName: string; registrationSource: string }>;
+      sourcePackages: Array<{
+        registrationId: string;
+        packageId: string;
+        packageName: string;
+        registrationSource: string;
+      }>;
     }
   >();
 
@@ -2450,6 +2469,7 @@ export async function previewMergeMigratedPackages(params: {
       byStudent.set(row.studentId, entry);
     }
     entry.sourcePackages.push({
+      registrationId: row.registrationId,
       packageId: row.packageId,
       packageName: row.packageName,
       registrationSource: row.registrationSource,
@@ -2543,6 +2563,7 @@ export async function mergeMigratedPackagesOrStudents(params: {
   includeTargetPackageCourses?: boolean;
   includeSourceStudentGrants?: boolean;
   revokeSourcePackages?: boolean;
+  deleteSourcePackages?: boolean;
   note?: string;
   admin: { id: string; fullName: string; email: string };
   ipAddress?: string | null;
@@ -2563,7 +2584,8 @@ export async function mergeMigratedPackagesOrStudents(params: {
   }
 
   const batchId = crypto.randomUUID();
-  const revokeSources = params.revokeSourcePackages !== false;
+  const deleteSources = Boolean(params.deleteSourcePackages);
+  const revokeSources = deleteSources ? true : params.revokeSourcePackages !== false;
   const includeTarget = params.includeTargetPackageCourses !== false;
   const includeSourceGrants = params.includeSourceStudentGrants !== false;
   const sourcePkgIdsToRevoke = params.sourcePackageIds.filter((id) => id !== params.targetPackageId);
@@ -2578,6 +2600,7 @@ export async function mergeMigratedPackagesOrStudents(params: {
   let grantedCbtCount = 0;
   let relinkedGrantsCount = 0;
   let revokedSourceRegsCount = 0;
+  let deletedSourcePackagesCount = 0;
 
   try {
     await client.query('BEGIN');
@@ -2724,6 +2747,49 @@ export async function mergeMigratedPackagesOrStudents(params: {
       mergedStudentsCount += 1;
     }
 
+    // Optional: permanently delete superseded source package(s) after merging all their active students
+    if (deleteSources && sourcePkgIdsToRevoke.length > 0) {
+      const remainingActiveRes = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt
+         FROM student_package_registrations
+         WHERE package_id = ANY($1::uuid[]) AND status = 'active'`,
+        [sourcePkgIdsToRevoke]
+      );
+      if ((remainingActiveRes.rows[0]?.cnt ?? 0) > 0) {
+        throw new PackageValidationError(
+          'One or more source packages still have active registrations for unselected students. Select all students in those source packages or uncheck "Delete source packages after merge".',
+          409,
+          'SOURCE_PACKAGES_STILL_IN_USE'
+        );
+      }
+
+      await client.query(
+        `UPDATE payments SET package_id = $2, updated_at = NOW() WHERE package_id = ANY($1::uuid[])`,
+        [sourcePkgIdsToRevoke, preview.targetPackage.id]
+      );
+      await client.query(
+        `UPDATE payment_verification_logs SET package_id = $2 WHERE package_id = ANY($1::uuid[])`,
+        [sourcePkgIdsToRevoke, preview.targetPackage.id]
+      );
+      await client.query(
+        `UPDATE student_cbt_access_grants SET package_id = $2, updated_at = NOW() WHERE package_id = ANY($1::uuid[])`,
+        [sourcePkgIdsToRevoke, preview.targetPackage.id]
+      );
+      await client.query(
+        `UPDATE student_migration_logs SET package_id = $2 WHERE package_id = ANY($1::uuid[])`,
+        [sourcePkgIdsToRevoke, preview.targetPackage.id]
+      );
+      await client.query(
+        `DELETE FROM student_package_registrations WHERE package_id = ANY($1::uuid[])`,
+        [sourcePkgIdsToRevoke]
+      );
+      const delPkgsRes = await client.query(
+        `DELETE FROM registration_packages WHERE id = ANY($1::uuid[])`,
+        [sourcePkgIdsToRevoke]
+      );
+      deletedSourcePackagesCount = delPkgsRes.rowCount ?? 0;
+    }
+
     await client.query(
       `INSERT INTO student_migration_logs (
          batch_id,
@@ -2751,6 +2817,8 @@ export async function mergeMigratedPackagesOrStudents(params: {
           sourcePackageNames: preview.sourcePackages.map((p) => p.name),
           targetPackageName: preview.targetPackage.name,
           revokeSourcePackages: revokeSources,
+          deleteSourcePackages: deleteSources,
+          deletedSourcePackagesCount,
           relinkedGrantsCount,
           revokedSourceRegsCount,
           mergedStudentIds: sortedCandidates.map((c) => c.studentId),
@@ -2781,6 +2849,8 @@ export async function mergeMigratedPackagesOrStudents(params: {
       grantedCbtCount,
       relinkedGrantsCount,
       revokedSourceRegsCount,
+      deleteSourcePackages: deleteSources,
+      deletedSourcePackagesCount,
     },
     ipAddress: params.ipAddress ?? null,
   });
@@ -2810,6 +2880,7 @@ export async function mergeMigratedPackagesOrStudents(params: {
     grantedCbtCount,
     relinkedGrantsCount,
     revokedSourceRegsCount,
-    message: `Merged ${mergedStudentsCount} student(s) into "${preview.targetPackage.name}" (${relinkedGrantsCount} existing grant(s) consolidated, ${grantedCbtCount} new CBT unlock(s), ${revokedSourceRegsCount} source package registration(s) replaced).`,
+    deletedSourcePackagesCount,
+    message: `Merged ${mergedStudentsCount} student(s) into "${preview.targetPackage.name}" (${relinkedGrantsCount} existing grant(s) consolidated, ${grantedCbtCount} new CBT unlock(s), ${revokedSourceRegsCount} source package registration(s) replaced${deletedSourcePackagesCount > 0 ? `, ${deletedSourcePackagesCount} source package(s) deleted` : ''}).`,
   };
 }

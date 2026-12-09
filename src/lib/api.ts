@@ -22,6 +22,10 @@ import type {
   CourseForceDeleteResult,
   CourseMergePreviewResult,
   CourseMergeResult,
+  DeleteMergedSuspendedStudentsResult,
+  DeleteMigrationBatchResult,
+  DeletePackageRegistrationResult,
+  DeleteStudentMigrationRecordsResult,
   DifficultyLevel,
   FounderProfileData,
   GradedExamQuestion,
@@ -35,6 +39,8 @@ import type {
   MigrationPreviewResponse,
   NotificationType,
   OptionLetter,
+  PackageDeletePreview,
+  PackageDeleteResult,
   PackageStatus,
   PaymentBackupRestoreMode,
   PaymentBackupRestoreResult,
@@ -1297,6 +1303,14 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
+    deleteMergedSuspendedStudents: (payload: {
+      studentIds?: string[];
+      confirmation: string;
+    }) =>
+      request<DeleteMergedSuspendedStudentsResult>('/api/admin/users/merged-suspended', {
+        method: 'DELETE',
+        body: JSON.stringify(payload),
+      }),
     sendUserNotification: (id: string, payload: { title: string; message: string }) =>
       request<{ notification: Record<string, unknown>; message: string }>(
         `/api/admin/users/${id}/notifications`,
@@ -1753,6 +1767,24 @@ export const api = {
             body: JSON.stringify({ status }),
           }
         ),
+
+      getDeletePreview: (id: string) =>
+        request<PackageDeletePreview>(
+          `/api/admin/packages/${encodeURIComponent(id)}/delete-preview`
+        ),
+
+      delete: (
+        id: string,
+        options?: {
+          mode?: 'safe' | 'merge' | 'force';
+          targetPackageId?: string;
+          revokeAccessGrants?: boolean;
+        }
+      ) =>
+        request<PackageDeleteResult>(`/api/admin/packages/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          body: JSON.stringify(options ?? { mode: 'safe' }),
+        }),
     },
 
     migration: {
@@ -1781,6 +1813,15 @@ export const api = {
       logs: () =>
         request<{ logs: StudentMigrationLogItem[] }>('/api/admin/migration/logs'),
 
+      deleteBatchLog: (batchId: string, rollbackRegistrations = false) =>
+        request<DeleteMigrationBatchResult>(
+          `/api/admin/migration/logs/${encodeURIComponent(batchId)}?rollbackRegistrations=${rollbackRegistrations ? 'true' : 'false'}`,
+          {
+            method: 'DELETE',
+            body: JSON.stringify({ rollbackRegistrations }),
+          }
+        ),
+
       getStudent: (studentId: string) =>
         request<StudentMigrationEditDetail>(
           `/api/admin/migration/student/${encodeURIComponent(studentId)}`
@@ -1800,6 +1841,27 @@ export const api = {
           {
             method: 'PATCH',
             body: JSON.stringify(payload),
+          }
+        ),
+
+      deletePackageRegistration: (registrationId: string, removeGrants = true) =>
+        request<DeletePackageRegistrationResult>(
+          `/api/admin/migration/package-registration/${encodeURIComponent(registrationId)}?removeGrants=${removeGrants ? 'true' : 'false'}`,
+          {
+            method: 'DELETE',
+            body: JSON.stringify({ removeGrants }),
+          }
+        ),
+
+      deleteStudentMigrations: (
+        studentId: string,
+        options?: { removeGrants?: boolean; includePaidPackages?: boolean }
+      ) =>
+        request<DeleteStudentMigrationRecordsResult>(
+          `/api/admin/migration/student/${encodeURIComponent(studentId)}`,
+          {
+            method: 'DELETE',
+            body: JSON.stringify(options ?? { removeGrants: true, includePaidPackages: false }),
           }
         ),
 
@@ -1824,6 +1886,7 @@ export const api = {
         includeTargetPackageCourses?: boolean;
         includeSourceStudentGrants?: boolean;
         revokeSourcePackages?: boolean;
+        deleteSourcePackages?: boolean;
         note?: string;
       }) =>
         request<MergeMigrationExecuteResponse>('/api/admin/migration/merge', {

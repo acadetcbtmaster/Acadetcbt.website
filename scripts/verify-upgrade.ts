@@ -903,6 +903,13 @@ async function verifyUpgrade() {
       }),
     });
     assert.ok(studentMergeRes.status === 401 || studentMergeRes.status === 503);
+
+    const deleteMergedStudentsRes = await fetch(`${baseUrl}/api/admin/users/merged-suspended`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmation: 'DELETE' }),
+    });
+    assert.ok(deleteMergedStudentsRes.status === 401 || deleteMergedStudentsRes.status === 503);
   } finally {
     delete process.env.PAYSTACK_WEBHOOK_SECRET;
     server.closeAllConnections();
