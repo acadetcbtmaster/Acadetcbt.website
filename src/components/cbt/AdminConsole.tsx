@@ -66,6 +66,7 @@ import type {
   MaterialPublicationStatus,
   NotificationType,
   OptionLetter,
+  PaymentBackupRestoreMode,
   PaymentBackupSummary,
   PaymentReceiptData,
   PaymentResetPreview,
@@ -444,6 +445,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [annPinned, setAnnPinned] = useState(true);
 
   // Payment Record Reset & Backup state
+  const [refreshingAll, setRefreshingAll] = useState(false);
   const [resetPreview, setResetPreview] = useState<PaymentResetPreview | null>(null);
   const [paymentBackups, setPaymentBackups] = useState<PaymentBackupSummary[]>([]);
   const [backupLabel, setBackupLabel] = useState('');
@@ -452,6 +454,21 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [resetAcknowledge, setResetAcknowledge] = useState(false);
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [exportingBackupId, setExportingBackupId] = useState<string | null>(null);
+  const [backupRestoreFile, setBackupRestoreFile] = useState<File | null>(null);
+  const [backupRestoreMode, setBackupRestoreMode] = useState<PaymentBackupRestoreMode>('merge');
+  const [backupRestorePreview, setBackupRestorePreview] = useState<{
+    label: string;
+    exportedAt: string | null;
+    paymentsCount: number;
+    courseRegistrationsCount: number;
+    packageRegistrationsCount: number;
+    accessGrantsCount: number;
+    webhookEventsCount: number;
+  } | null>(null);
+  const [backupRestoreParseError, setBackupRestoreParseError] = useState<string | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Website Branding, SEO & Founder Profile state (Super Admin)
   const [brandingForm, setBrandingForm] = useState<SiteBrandingData>(DEFAULT_CLIENT_BRANDING);
@@ -818,6 +835,24 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
     if (errors.length > 0) {
       setFeedback({ type: 'err', text: errors[0] });
+      return false;
+    }
+    return true;
+  };
+
+  const handleReloadAllDatabaseData = async () => {
+    setRefreshingAll(true);
+    setFeedback(null);
+    try {
+      const [allOk] = await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
+      if (allOk) {
+        setFeedback({
+          type: 'ok',
+          text: 'All database records reloaded from PostgreSQL.',
+        });
+      }
+    } finally {
+      setRefreshingAll(false);
     }
   };
 
@@ -1980,6 +2015,152 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   };
 
+  const handleSelectBackupRestoreFile = async (file: File | null) => {
+    setBackupRestoreFile(file);
+    setBackupRestorePreview(null);
+    setBackupRestoreParseError(null);
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const parsedJson = JSON.parse(text) as unknown;
+      let paymentsArr: unknown[] = [];
+      let courseRegsArr: unknown[] = [];
+      let pkgRegsArr: unknown[] = [];
+      let grantsArr: unknown[] = [];
+      let webhooksArr: unknown[] = [];
+      let label = file.name.replace(/\.json$/i, '') || 'Uploaded Payment Backup';
+      let exportedAt: string | null = null;
+
+      if (Array.isArray(parsedJson)) {
+        paymentsArr = parsedJson;
+      } else if (parsedJson && typeof parsedJson === 'object') {
+        const obj = parsedJson as Record<string, unknown>;
+        const snap =
+          obj.snapshot && typeof obj.snapshot === 'object' && !Array.isArray(obj.snapshot)
+            ? (obj.snapshot as Record<string, unknown>)
+            : obj.snapshotPayload &&
+                typeof obj.snapshotPayload === 'object' &&
+                !Array.isArray(obj.snapshotPayload)
+              ? (obj.snapshotPayload as Record<string, unknown>)
+              : obj;
+
+        if (typeof obj.backupLabel === 'string' && obj.backupLabel.trim()) {
+          label = obj.backupLabel.trim();
+        }
+        if (typeof snap.exportedAt === 'string') {
+          exportedAt = snap.exportedAt;
+        } else if (typeof obj.createdAt === 'string') {
+          exportedAt = obj.createdAt;
+        }
+
+        if (Array.isArray(snap.payments)) paymentsArr = snap.payments;
+        if (Array.isArray(snap.courseRegistrations)) courseRegsArr = snap.courseRegistrations;
+        else if (Array.isArray(snap.course_registrations)) courseRegsArr = snap.course_registrations;
+        if (Array.isArray(snap.studentPackageRegistrations)) {
+          pkgRegsArr = snap.studentPackageRegistrations;
+        } else if (Array.isArray(snap.student_package_registrations)) {
+          pkgRegsArr = snap.student_package_registrations;
+        }
+        if (Array.isArray(snap.studentCbtAccessGrants)) {
+          grantsArr = snap.studentCbtAccessGrants;
+        } else if (Array.isArray(snap.student_cbt_access_grants)) {
+          grantsArr = snap.student_cbt_access_grants;
+        }
+        if (Array.isArray(snap.paymentWebhookEvents)) {
+          webhooksArr = snap.paymentWebhookEvents;
+        } else if (Array.isArray(snap.payment_webhook_events)) {
+          webhooksArr = snap.payment_webhook_events;
+        }
+      } else {
+        throw new Error('Unsupported JSON root structure.');
+      }
+
+      if (
+        paymentsArr.length === 0 &&
+        courseRegsArr.length === 0 &&
+        pkgRegsArr.length === 0 &&
+        grantsArr.length === 0
+      ) {
+        setBackupRestoreParseError(
+          'This file does not contain any payment transactions or linked registration records.'
+        );
+        return;
+      }
+
+      setBackupRestorePreview({
+        label,
+        exportedAt,
+        paymentsCount: paymentsArr.length,
+        courseRegistrationsCount: courseRegsArr.length,
+        packageRegistrationsCount: pkgRegsArr.length,
+        accessGrantsCount: grantsArr.length,
+        webhookEventsCount: webhooksArr.length,
+      });
+    } catch {
+      setBackupRestoreParseError(
+        'Unable to read JSON from this file. Please choose a valid Acadet CBT payment backup .json export.'
+      );
+    }
+  };
+
+  const handleRestorePaymentBackupFile = async () => {
+    if (!backupRestoreFile) return;
+    setRestoringBackup(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.restorePaymentBackupFile(
+        backupRestoreFile,
+        backupRestoreMode
+      );
+      setResetPreview(res.preview);
+      setPaymentBackups(res.backups);
+      setBackupRestoreFile(null);
+      setBackupRestorePreview(null);
+      setBackupRestoreParseError(null);
+      if (backupFileInputRef.current) {
+        backupFileInputRef.current.value = '';
+      }
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Failed to load payment backup file into the database.',
+      });
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
+
+  const handleRestoreSavedPaymentBackup = async (backup: PaymentBackupSummary) => {
+    setRestoringBackupId(backup.id);
+    setFeedback(null);
+    try {
+      const res = await api.admin.restoreSavedPaymentBackup(
+        backup.id,
+        backupRestoreMode
+      );
+      setResetPreview(res.preview);
+      setPaymentBackups(res.backups);
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Failed to restore saved payment backup.',
+      });
+    } finally {
+      setRestoringBackupId(null);
+    }
+  };
+
   const handleResetTestPayments = async () => {
     setBusy(true);
     setFeedback(null);
@@ -2152,12 +2333,22 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   return (
     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#dce6f5] dark:border-slate-800 shadow-sm overflow-hidden">
       <div className="bg-[#0b337a] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <AcadetCrest className="w-8 h-8 sm:w-9 sm:h-9" />
           <Shield className="w-5 h-5 shrink-0" />
           <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
             Admin Console (PostgreSQL)
           </h2>
+          <button
+            type="button"
+            disabled={refreshingAll || busy}
+            onClick={() => void handleReloadAllDatabaseData()}
+            className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50"
+            title="Reload all database records across users, courses, packages, registrations, and payments"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-spin' : ''}`} />
+            <span>{refreshingAll ? 'Loading DB...' : 'Load All Database Data'}</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap gap-1.5">
@@ -2950,7 +3141,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-extrabold text-[#082252] dark:text-white">
-                    Unified Course &amp; Package Registrations
+                    Unified Course &amp; Package Registrations ({registrations.length})
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     Includes single-course enrollments, registration package purchases, and verified historical student migrations.
@@ -3358,27 +3549,132 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                             {new Date(bk.createdAt).toLocaleString()}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          disabled={exportingBackupId === bk.id}
-                          onClick={() => void handleDownloadPaymentBackup(bk)}
-                          className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
-                        >
-                          <Download className="w-3 h-3" />
-                          <span>{exportingBackupId === bk.id ? 'Downloading...' : 'Export JSON'}</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={exportingBackupId === bk.id}
+                            onClick={() => void handleDownloadPaymentBackup(bk)}
+                            className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{exportingBackupId === bk.id ? 'Downloading...' : 'Export JSON'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={restoringBackupId === bk.id || restoringBackup || busy}
+                            onClick={() => void handleRestoreSavedPaymentBackup(bk)}
+                            className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1"
+                            title="Load this snapshot back into Payment Transactions"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>
+                              {restoringBackupId === bk.id ? 'Restoring...' : 'Restore to Ledger'}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
                 </div>
               )}
+
+              {/* Load Saved Backup Export File (.json) Back into Website Payment Transactions */}
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Upload className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-extrabold text-[#082252] dark:text-white">
+                        Load Saved Backup Export File (.json) to Payment Transactions
+                      </h4>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                        Upload any previously exported Acadet CBT payment backup JSON file to restore payment transactions, re-link preserved registrations, and restore access grants safely.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch lg:items-center">
+                  <div className="lg:col-span-5">
+                    <input
+                      ref={backupFileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      aria-label="Choose saved payment backup JSON file"
+                      onChange={(e) =>
+                        void handleSelectBackupRestoreFile(e.target.files?.[0] ?? null)
+                      }
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold file:mr-2.5 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:bg-[#0b337a] file:text-white file:text-xs file:font-bold hover:file:bg-[#072459]"
+                    />
+                  </div>
+                  <div className="lg:col-span-4">
+                    <select
+                      value={backupRestoreMode}
+                      onChange={(e) =>
+                        setBackupRestoreMode(e.target.value as PaymentBackupRestoreMode)
+                      }
+                      aria-label="Backup Restore Mode"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="merge">Safe Merge (Add Missing &amp; Re-link Only)</option>
+                      <option value="upsert">Restore &amp; Update Matching Transactions</option>
+                    </select>
+                  </div>
+                  <div className="lg:col-span-3 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        !backupRestoreFile ||
+                        !!backupRestoreParseError ||
+                        restoringBackup ||
+                        busy
+                      }
+                      onClick={() => void handleRestorePaymentBackupFile()}
+                      className="flex-1 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>
+                        {restoringBackup
+                          ? 'Loading Backup...'
+                          : 'Load Backup to Payment Ledger'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {backupRestoreParseError && (
+                  <div className="rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300">
+                    {backupRestoreParseError}
+                  </div>
+                )}
+
+                {backupRestorePreview && (
+                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2.5 text-xs space-y-1">
+                    <div className="font-extrabold text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                      <span>Ready to Load: {backupRestorePreview.label}</span>
+                      {backupRestorePreview.exportedAt && (
+                        <span className="font-semibold text-[11px] text-emerald-700 dark:text-emerald-300">
+                          Exported {new Date(backupRestorePreview.exportedAt).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                      <span>{backupRestorePreview.paymentsCount} payments</span>
+                      <span>{backupRestorePreview.courseRegistrationsCount} course registrations</span>
+                      <span>{backupRestorePreview.packageRegistrationsCount} package registrations</span>
+                      <span>{backupRestorePreview.accessGrantsCount} CBT access grants</span>
+                      <span>{backupRestorePreview.webhookEventsCount} webhook logs</span>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/70 border border-[#d6e4fa] dark:border-slate-700 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-extrabold text-[#082252] dark:text-white">
-                    Payment Records
+                    Payment Records ({payments.length})
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     Unified Paystack and approved Direct Bank Transfer ledger across registration packages and individual courses.
@@ -5714,7 +6010,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   onClick={() => void loadUsersFiltered()}
                   className="px-3.5 py-2 rounded-lg bg-[#0a58ed] text-white text-xs font-bold"
                 >
-                  Search
+                  Search ({users.length})
                 </button>
               </div>
             </div>
@@ -7950,7 +8246,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         (u.whatsappNumber || '').toLowerCase().includes(q)
                       );
                     })
-                    .slice(0, 150)
                     .map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.fullName} (@{u.username}

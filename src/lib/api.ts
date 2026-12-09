@@ -33,6 +33,8 @@ import type {
   NotificationType,
   OptionLetter,
   PackageStatus,
+  PaymentBackupRestoreMode,
+  PaymentBackupRestoreResult,
   PaymentBackupSummary,
   PaymentInitializeResponse,
   PaymentReceiptData,
@@ -1113,6 +1115,38 @@ export const api = {
 
     getPaymentBackupExportUrl: (backupId: string) =>
       `/api/admin/payments/backup/${encodeURIComponent(backupId)}/export`,
+
+    restorePaymentBackupFile: (
+      file: File,
+      restoreMode: PaymentBackupRestoreMode = 'merge'
+    ) => {
+      const fd = new FormData();
+      fd.append('backupFile', file);
+      fd.append('restoreMode', restoreMode);
+      return request<
+        PaymentBackupRestoreResult & {
+          preview: PaymentResetPreview;
+          backups: PaymentBackupSummary[];
+        }
+      >('/api/admin/payments/restore-file', {
+        method: 'POST',
+        body: fd,
+      });
+    },
+
+    restoreSavedPaymentBackup: (
+      backupId: string,
+      restoreMode: PaymentBackupRestoreMode = 'merge'
+    ) =>
+      request<
+        PaymentBackupRestoreResult & {
+          preview: PaymentResetPreview;
+          backups: PaymentBackupSummary[];
+        }
+      >(`/api/admin/payments/backup/${encodeURIComponent(backupId)}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({ restoreMode }),
+      }),
 
     resetTestPayments: () =>
       request<{

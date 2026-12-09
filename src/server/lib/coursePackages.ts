@@ -1434,7 +1434,7 @@ export async function grantMigrationAccessWithoutPayment(params: {
   };
 }
 
-export async function listStudentMigrationLogs(limit = 50) {
+export async function listStudentMigrationLogs(limit = 500) {
   const pool = getPool();
   const res = await pool.query<{
     id: string;
@@ -1741,8 +1741,7 @@ export async function getAdminRegistrationReports(filters: {
      ${whereSql}
      ORDER BY
        (SELECT COUNT(*) FROM student_cbt_access_grants g WHERE g.student_id = u.id AND g.status = 'active') DESC,
-       u.created_at DESC
-     LIMIT 300`,
+       u.created_at DESC`,
     values
   );
 

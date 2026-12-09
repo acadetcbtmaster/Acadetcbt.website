@@ -74,6 +74,11 @@ import {
   verifyAndSettleStudentReference,
 } from '../lib/paymentSettlement.js';
 import {
+  BackupRestoreValidationError,
+  restorePaymentBackupFromPayload,
+  type PaymentBackupRestoreMode,
+} from '../lib/paymentBackupRestore.js';
+import {
   PaystackGatewayError,
   PaystackNotConfiguredError,
   PaystackReferenceNotFoundError,
@@ -994,10 +999,8 @@ router.get('/questions', async (req, res) => {
     const rawLimit = Number(req.query.limit);
     const limitVal =
       Number.isFinite(rawLimit) && rawLimit > 0
-        ? Math.min(Math.floor(rawLimit), 1000)
-        : courseId
-          ? 500
-          : 300;
+        ? Math.min(Math.floor(rawLimit), 20000)
+        : 10000;
 
     const whereParts: string[] = [];
     const params: unknown[] = [];
@@ -2761,8 +2764,7 @@ async function queryAdminMaterialSales(filters: {
        INNER JOIN study_materials sm ON sm.id = smp.material_id
        LEFT JOIN courses c ON c.id = COALESCE(smp.course_id, sm.course_id)
        ${whereSql}
-       ORDER BY smp.created_at DESC
-       LIMIT 500`,
+       ORDER BY smp.created_at DESC`,
       values
     ),
   ]);
@@ -2912,12 +2914,12 @@ async function queryAdminRegistrations(filters: {
     values.push(filters.courseId);
     const idx = values.length;
     clauses.push(
-      `(reg."courseId" = $${idx} OR (reg."packageId" IS NOT NULL AND EXISTS (SELECT 1 FROM registration_package_courses rpc WHERE rpc.package_id = reg."packageId" AND rpc.course_id = $${idx})))`
+      `(reg."courseId" = $${idx} OR (reg."packageId" IS NOT NULL AND EXISTS (SELECT 1 FROM registration_package_courses rpc WHERE rpc.package_id = reg."packageId" AND rpc.course_id::text = $${idx})))`
     );
   }
   if (filters.packageId) {
     values.push(filters.packageId);
-    clauses.push(`reg."packageId" = $${values.length}`);
+    clauses.push(`reg."packageId"::text = $${values.length}`);
   }
   if (filters.registrationScope && filters.registrationScope !== 'all') {
     if (filters.registrationScope === 'package') {
@@ -3056,7 +3058,7 @@ async function queryAdminRegistrations(filters: {
            ),
            ARRAY[]::text[]
          ) AS "packageCourseCodes",
-         spr.migration_batch_id AS "migrationBatchId",
+         spr.migration_batch_id::text AS "migrationBatchId",
          CASE
            WHEN spr.registration_source = 'historical_migration' THEN (
              SELECT string_agg(
@@ -3071,13 +3073,13 @@ async function queryAdminRegistrations(filters: {
                AND cr3.activation_source <> 'admin_manual'
                AND (p3.payment_status = 'successful' OR (cr3.payment_id IS NULL AND cr3.preserved_payment_ref IS NOT NULL))
            )
-           ELSE NULL
+           ELSE NULL::text
          END AS "linkedHistoricalReferences",
          'PACKAGE'::text AS "courseCode",
          rp.name AS "courseTitle",
          p.id::text AS "paymentId",
          CASE
-           WHEN spr.registration_source = 'historical_migration' THEN COALESCE('MIG-' || spr.migration_batch_id, 'PREVIOUSLY-PAID-MIGRATED')
+           WHEN spr.registration_source = 'historical_migration' THEN COALESCE('MIG-' || spr.migration_batch_id::text, 'PREVIOUSLY-PAID-MIGRATED')
            WHEN spr.registration_source = 'manual_admin_grant' AND spr.payment_id IS NULL THEN 'ADMIN-MANUAL-GRANT'
            ELSE COALESCE(p.payment_reference, 'PACKAGE-REG')
          END AS "paymentReference",
@@ -3122,8 +3124,7 @@ async function queryAdminRegistrations(filters: {
      SELECT *
      FROM unified_regs reg
      ${whereSql}
-     ORDER BY reg."registeredAt" DESC
-     LIMIT 500`,
+     ORDER BY reg."registeredAt" DESC`,
     values
   );
 
@@ -3388,8 +3389,7 @@ router.get('/payments', async (req, res) => {
        LEFT JOIN course_registrations cr ON cr.payment_id = p.id
        LEFT JOIN student_package_registrations spr ON spr.payment_id = p.id
        ${whereSql}
-       ORDER BY p.created_at DESC, p.id
-       LIMIT 500`,
+       ORDER BY p.created_at DESC, p.id`,
       values
     );
 
@@ -3688,8 +3688,7 @@ router.get('/users', async (req, res) => {
          ) AS "submittedExamsCount"
        FROM users u
        ${whereSql}
-       ORDER BY u.created_at DESC
-       LIMIT 300`,
+       ORDER BY u.created_at DESC`,
       values
     );
 
@@ -4465,8 +4464,7 @@ router.get('/notifications', async (req, res) => {
        LEFT JOIN notification_reads nr
          ON nr.notification_id = n.id AND nr.user_id = n.recipient_user_id
        ${whereSql}
-       ORDER BY n.created_at DESC
-       LIMIT 200`,
+       ORDER BY n.created_at DESC`,
       values
     );
 
@@ -4497,8 +4495,7 @@ router.get('/results', async (_req, res) => {
       .innerJoin(users, eq(examSessions.userId, users.id))
       .leftJoin(courses, eq(examSessions.courseId, courses.id))
       .where(eq(examSessions.status, 'submitted'))
-      .orderBy(desc(examSessions.submittedAt))
-      .limit(200);
+      .orderBy(desc(examSessions.submittedAt));
 
     res.json({ results: rows });
   } catch (err) {
@@ -4569,7 +4566,7 @@ async function fetchPaymentResetPreviewAndBackups() {
       FROM payment_backups pb
       LEFT JOIN users u ON u.id = pb.created_by
       ORDER BY pb.created_at DESC
-      LIMIT 15
+      LIMIT 100
     `),
   ]);
 
@@ -4602,7 +4599,7 @@ async function createPaymentBackupSnapshot(params: {
     pool.query(`SELECT * FROM course_registrations ORDER BY registered_at DESC`),
     pool.query(`SELECT * FROM student_package_registrations ORDER BY registered_at DESC`),
     pool.query(`SELECT * FROM student_cbt_access_grants ORDER BY granted_at DESC`),
-    pool.query(`SELECT * FROM payment_webhook_events ORDER BY received_at DESC LIMIT 1000`),
+    pool.query(`SELECT * FROM payment_webhook_events ORDER BY received_at DESC`),
   ]);
 
   const rows = payRows.rows as Array<{
@@ -4759,6 +4756,156 @@ router.get('/payments/backup/:id/export', async (req, res) => {
     );
   } catch (err) {
     handleApiError(res, err, 'exporting payment backup');
+  }
+});
+
+const restoreModeSchema = z.enum(['merge', 'upsert']).default('merge');
+
+router.post(
+  '/payments/restore-file',
+  (req, res, next) => {
+    if (req.is('multipart/form-data')) {
+      (upload.single('backupFile') as unknown as RequestHandler)(req, res, next);
+      return;
+    }
+    next();
+  },
+  async (req, res) => {
+    try {
+      const modeParsed = restoreModeSchema.safeParse(
+        typeof req.body?.restoreMode === 'string' ? req.body.restoreMode : undefined
+      );
+      const restoreMode: PaymentBackupRestoreMode = modeParsed.success
+        ? modeParsed.data
+        : 'merge';
+
+      let rawPayload: unknown;
+      let sourceLabel = 'uploaded_json_file';
+
+      if (req.file) {
+        const fileName = (req.file.originalname || '').toLowerCase();
+        if (fileName && !fileName.endsWith('.json')) {
+          res.status(400).json({
+            error: 'Please upload a valid .json payment backup export file.',
+          });
+          return;
+        }
+        if (req.file.size === 0) {
+          res.status(400).json({ error: 'The uploaded backup file is empty.' });
+          return;
+        }
+        sourceLabel = req.file.originalname || 'uploaded_json_file';
+        try {
+          rawPayload = JSON.parse(req.file.buffer.toString('utf-8'));
+        } catch {
+          res.status(400).json({
+            error: 'Could not parse JSON from the uploaded backup file. Please upload an unmodified Acadet CBT payment backup .json file.',
+          });
+          return;
+        }
+      } else if (req.body?.backupData !== undefined) {
+        if (typeof req.body.backupData === 'string') {
+          try {
+            rawPayload = JSON.parse(req.body.backupData);
+          } catch {
+            res.status(400).json({
+              error: 'Invalid JSON text in backup payload.',
+            });
+            return;
+          }
+        } else {
+          rawPayload = req.body.backupData;
+        }
+      } else {
+        res.status(400).json({
+          error: 'Please select a saved .json payment backup export file to load.',
+        });
+        return;
+      }
+
+      const result = await restorePaymentBackupFromPayload({
+        rawBackup: rawPayload,
+        restoreMode,
+        admin: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          email: req.user!.email,
+        },
+        sourceLabel,
+        ipAddress: req.ip,
+      });
+
+      const data = await fetchPaymentResetPreviewAndBackups();
+      res.status(200).json({
+        ...result,
+        ...data,
+      });
+    } catch (err) {
+      if (err instanceof BackupRestoreValidationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      handleApiError(res, err, 'restoring payment backup file');
+    }
+  }
+);
+
+router.post('/payments/backup/:id/restore', async (req, res) => {
+  try {
+    const idParsed = z.string().uuid('Valid payment backup ID is required.').safeParse(req.params.id);
+    if (!idParsed.success) {
+      res.status(400).json({ error: 'Valid payment backup ID is required.' });
+      return;
+    }
+
+    const modeParsed = restoreModeSchema.safeParse(
+      typeof req.body?.restoreMode === 'string' ? req.body.restoreMode : undefined
+    );
+    const restoreMode: PaymentBackupRestoreMode = modeParsed.success
+      ? modeParsed.data
+      : 'merge';
+
+    const db = getDb();
+    const [backup] = await db
+      .select()
+      .from(paymentBackups)
+      .where(eq(paymentBackups.id, idParsed.data))
+      .limit(1);
+
+    if (!backup) {
+      res.status(404).json({ error: 'Payment backup record not found.' });
+      return;
+    }
+
+    const result = await restorePaymentBackupFromPayload({
+      rawBackup: {
+        id: backup.id,
+        backupLabel: backup.backupLabel,
+        resetScope: backup.resetScope,
+        createdAt: backup.createdAt,
+        snapshot: backup.snapshotPayload,
+      },
+      restoreMode,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+      },
+      sourceLabel: `db_backup:${backup.id}`,
+      ipAddress: req.ip,
+    });
+
+    const data = await fetchPaymentResetPreviewAndBackups();
+    res.status(200).json({
+      ...result,
+      ...data,
+    });
+  } catch (err) {
+    if (err instanceof BackupRestoreValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    handleApiError(res, err, 'restoring saved payment backup');
   }
 });
 
@@ -5297,7 +5444,7 @@ router.get('/audit-logs', async (_req, res) => {
       .from(auditLogs)
       .leftJoin(users, eq(auditLogs.actorUserId, users.id))
       .orderBy(desc(auditLogs.createdAt))
-      .limit(100);
+      .limit(1000);
 
     res.json({ logs: rows });
   } catch (err) {
@@ -5411,8 +5558,7 @@ router.get('/verification-logs', async (req, res) => {
          LEFT JOIN registration_packages rp ON rp.id = pvl.package_id
          LEFT JOIN users ru ON ru.id = pvl.resolved_by
          ${whereSql}
-         ORDER BY pvl.created_at DESC
-         LIMIT 300`,
+         ORDER BY pvl.created_at DESC`,
         values
       ),
       pool.query<{ verificationResult: string; count: number }>(

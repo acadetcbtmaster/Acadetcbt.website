@@ -34,6 +34,10 @@ import {
   isQuestionBreakdownReconciled,
   normalizeQuestionDifficulty,
 } from '../src/server/lib/questionStats.js';
+import {
+  BackupRestoreValidationError,
+  extractPaymentBackupPayload,
+} from '../src/server/lib/paymentBackupRestore.js';
 
 async function verifyUpgrade() {
   console.log('[Upgrade Verification] Checking standardized pricing & Paystack fee reconciliation...');
@@ -334,8 +338,41 @@ async function verifyUpgrade() {
     adminRoutesSrc.includes("router.get('/verification-logs'") &&
       adminRoutesSrc.includes("router.post('/verification-logs/:id/reverify'") &&
       adminRoutesSrc.includes("router.post('/verification-logs/:id/resolve'") &&
-      adminRoutesSrc.includes("router.post('/payments/approve-bank-transfer'"),
-    'admin.ts must expose verification-logs monitoring, live re-query, controlled review, and direct bank transfer approval endpoints'
+      adminRoutesSrc.includes("router.post('/payments/approve-bank-transfer'") &&
+      adminRoutesSrc.includes("router.post(\n  '/payments/restore-file'") &&
+      adminRoutesSrc.includes("router.post('/payments/backup/:id/restore'"),
+    'admin.ts must expose verification-logs monitoring, direct bank transfer approval, and payment backup restore endpoints'
+  );
+  assert.ok(
+    adminRoutesSrc.includes('spr.migration_batch_id::text AS "migrationBatchId"') &&
+      adminRoutesSrc.includes('ELSE NULL::text') &&
+      !adminRoutesSrc.includes('ORDER BY reg."registeredAt" DESC\n     LIMIT 500') &&
+      !adminRoutesSrc.includes('ORDER BY p.created_at DESC, p.id\n       LIMIT 500') &&
+      !adminRoutesSrc.includes('ORDER BY u.created_at DESC\n       LIMIT 300'),
+    'admin.ts must match UNION text/uuid types in queryAdminRegistrations and load all database rows without artificial LIMIT caps'
+  );
+
+  const parsedBackupSample = extractPaymentBackupPayload({
+    backupLabel: 'Pre-Launch Backup',
+    snapshot: {
+      exportedAt: '2026-12-09T10:00:00.000Z',
+      payments: [{ id: '11111111-1111-4111-8111-111111111111', payment_reference: 'ACD-2026-TEST001' }],
+      courseRegistrations: [{ id: '22222222-2222-4222-8222-222222222222' }],
+      studentPackageRegistrations: [],
+      studentCbtAccessGrants: [],
+      paymentWebhookEvents: [],
+    },
+  });
+  assert.equal(parsedBackupSample.backupLabel, 'Pre-Launch Backup');
+  assert.equal(parsedBackupSample.payments.length, 1);
+  assert.equal(parsedBackupSample.courseRegistrations.length, 1);
+  assert.throws(
+    () => extractPaymentBackupPayload({ foo: 'bar' }),
+    BackupRestoreValidationError
+  );
+  assert.throws(
+    () => extractPaymentBackupPayload([]),
+    BackupRestoreValidationError
   );
 
   const [copyBtnSrc, receiptModalSrc, verifyViewSrc, historyViewSrc, adminConsoleSrc] =
@@ -372,8 +409,11 @@ async function verifyUpgrade() {
   assert.ok(
     adminConsoleSrc.includes('PAYMENT VERIFICATION LOGS') &&
       adminConsoleSrc.includes('Confirm Verified Payment') &&
-      adminConsoleSrc.includes('Approve Bank Transfer Receipt'),
-    'AdminConsole must include PAYMENT VERIFICATION LOGS, Paystack-backed activation controls, and direct bank transfer approval modal'
+      adminConsoleSrc.includes('Approve Bank Transfer Receipt') &&
+      adminConsoleSrc.includes('Load All Database Data') &&
+      adminConsoleSrc.includes('Load Saved Backup Export File (.json) to Payment Transactions') &&
+      adminConsoleSrc.includes('Load Backup to Payment Ledger'),
+    'AdminConsole must include PAYMENT VERIFICATION LOGS, bank transfer approval modal, full DB reload button, and backup restore UI'
   );
 
   console.log('[Upgrade Verification] Auditing official logo PNGs, favicons & Organization JSON-LD...');
@@ -791,6 +831,23 @@ async function verifyUpgrade() {
       }
     );
     assert.ok(bankTransferApproveRes.status === 401 || bankTransferApproveRes.status === 503);
+
+    const restoreFileRes = await fetch(`${baseUrl}/api/admin/payments/restore-file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backupData: { snapshot: { payments: [] } } }),
+    });
+    assert.ok(restoreFileRes.status === 401 || restoreFileRes.status === 503);
+
+    const restoreSavedRes = await fetch(
+      `${baseUrl}/api/admin/payments/backup/11111111-1111-4111-8111-111111111111/restore`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restoreMode: 'merge' }),
+      }
+    );
+    assert.ok(restoreSavedRes.status === 401 || restoreSavedRes.status === 503);
 
     const qStatsRes = await fetch(`${baseUrl}/api/admin/questions/stats`);
     assert.ok(qStatsRes.status === 401 || qStatsRes.status === 503);

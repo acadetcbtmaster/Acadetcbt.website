@@ -931,6 +931,30 @@ export interface PaymentBackupSummary {
   createdAt: string;
 }
 
+export type PaymentBackupRestoreMode = 'merge' | 'upsert';
+
+export interface PaymentBackupRestoreResult {
+  backupLabel: string;
+  restoreMode: PaymentBackupRestoreMode;
+  summary: {
+    paymentsInFile: number;
+    paymentsInserted: number;
+    paymentsUpdated: number;
+    paymentsSkippedExisting: number;
+    paymentsSkippedInvalid: number;
+    registrationsInserted: number;
+    registrationsSkippedExisting: number;
+    packageRegistrationsInserted: number;
+    packageRegistrationsSkippedExisting: number;
+    accessGrantsInserted: number;
+    accessGrantsSkippedExisting: number;
+    webhookEventsInserted: number;
+    relinkedRegistrations: number;
+    skippedMissingParentRefs: number;
+  };
+  message: string;
+}
+
 export interface AdminPaymentVerificationLog {
   id: string;
   studentId: string | null;
