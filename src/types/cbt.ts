@@ -1759,3 +1759,158 @@ export interface AdminBankTransferApproveResponse {
   receipt: PaymentReceiptData | null;
   message: string;
 }
+
+export interface CourseMergePreviewItem {
+  id: string;
+  code: string;
+  title: string;
+  level: string;
+  questionCount: number;
+  activeRegistrationsCount: number;
+  totalRegistrationsCount: number;
+  activeGrantsCount: number;
+  paymentsCount: number;
+  packagesCount: number;
+  examSessionsCount: number;
+  studyMaterialsCount: number;
+}
+
+export interface CourseMergePreviewResult {
+  targetCourse: {
+    id: string;
+    code: string;
+    title: string;
+    level: string;
+  };
+  sourceCourses: CourseMergePreviewItem[];
+  totals: {
+    questions: number;
+    registrations: number;
+    activeRegistrations: number;
+    grants: number;
+    activeGrants: number;
+    payments: number;
+    packages: number;
+    examSessions: number;
+    studyMaterials: number;
+    conflictingStudentsCount: number;
+  };
+}
+
+export interface CourseMergeResult {
+  targetCourse: {
+    id: string;
+    code: string;
+    title: string;
+  };
+  sourceCourses: Array<{
+    id: string;
+    code: string;
+    title: string;
+  }>;
+  deletedSourceCourses: boolean;
+  summary: {
+    questionsMoved: number;
+    paymentsMoved: number;
+    registrationsMoved: number;
+    registrationsConsolidated: number;
+    grantsMoved: number;
+    grantsConsolidated: number;
+    packageLinksMoved: number;
+    examSessionsMoved: number;
+    studyMaterialsMoved: number;
+    verificationLogsMoved: number;
+    notificationsMoved: number;
+    sourceCoursesDeleted: number;
+  };
+  message: string;
+}
+
+export interface CourseForceDeleteResult {
+  deletedId: string;
+  code: string;
+  title: string;
+  mode: 'safe' | 'force';
+  summary: {
+    questionsDeleted: number;
+    registrationsDeleted: number;
+    grantsDeleted: number;
+    packageLinksDeleted: number;
+    examSessionsDeleted: number;
+    paymentsDetached: number;
+    studyMaterialsDetached: number;
+  };
+  message: string;
+}
+
+export type StudentMergeAfterAction = 'delete' | 'suspend';
+
+export interface StudentMergePreviewAccount {
+  id: string;
+  fullName: string;
+  email: string;
+  username: string;
+  registrationCode: string | null;
+  whatsappNumber: string | null;
+  role: string;
+  isActive: boolean;
+  accountStatus: string;
+  paymentsCount: number;
+  successfulPaymentsCount: number;
+  activeCourseRegistrationsCount: number;
+  activePackageRegistrationsCount: number;
+  activeCbtGrantsCount: number;
+  examSessionsCount: number;
+  materialPurchasesCount: number;
+  rewardChallengesCount: number;
+}
+
+export interface StudentMergePreviewResult {
+  targetStudent: StudentMergePreviewAccount;
+  sourceStudents: StudentMergePreviewAccount[];
+  totals: {
+    payments: number;
+    successfulPayments: number;
+    activeCourseRegistrations: number;
+    activePackageRegistrations: number;
+    activeCbtGrants: number;
+    examSessions: number;
+    materialPurchases: number;
+    rewardChallenges: number;
+  };
+  warnings: string[];
+}
+
+export interface StudentMergeResult {
+  targetStudent: {
+    id: string;
+    fullName: string;
+    email: string;
+    username: string;
+    registrationCode: string | null;
+  };
+  sourceStudents: Array<{
+    id: string;
+    fullName: string;
+    email: string;
+    username: string;
+    registrationCode: string | null;
+  }>;
+  afterMergeAction: StudentMergeAfterAction;
+  summary: {
+    paymentsMoved: number;
+    courseRegistrationsMoved: number;
+    courseRegistrationsConsolidated: number;
+    packageRegistrationsMoved: number;
+    packageRegistrationsConsolidated: number;
+    grantsMoved: number;
+    grantsConsolidated: number;
+    examSessionsMoved: number;
+    materialPurchasesMoved: number;
+    materialPurchasesConsolidated: number;
+    notificationsMoved: number;
+    rewardChallengesMoved: number;
+    sourceAccountsAffected: number;
+  };
+  message: string;
+}

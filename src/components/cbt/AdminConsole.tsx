@@ -18,6 +18,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  GitMerge,
   Globe,
   Image as ImageIcon,
   KeyRound,
@@ -60,6 +61,7 @@ import type {
   AdminRegistrationItem,
   AdminStudentProfile,
   AnnouncementItem,
+  CourseMergePreviewResult,
   CourseQuestionStatsItem,
   FounderProfileData,
   MaterialCategory,
@@ -82,6 +84,8 @@ import type {
   SafeUser,
   SiteBrandingData,
   SocialLinksMap,
+  StudentMergeAfterAction,
+  StudentMergePreviewResult,
   StudyMaterialItem,
 } from '../../types/cbt';
 import {
@@ -372,6 +376,33 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     inactiveCount: number;
   } | null>(null);
   const [deleteCourseTarget, setDeleteCourseTarget] = useState<AdminCourseItem | null>(null);
+  const [deleteCourseMode, setDeleteCourseMode] = useState<'safe' | 'merge' | 'force'>('safe');
+  const [deleteCourseMergeTargetId, setDeleteCourseMergeTargetId] = useState('');
+  const [deleteCourseForceConfirm, setDeleteCourseForceConfirm] = useState('');
+  const [deleteCoursePreview, setDeleteCoursePreview] = useState<CourseMergePreviewResult | null>(null);
+  const [deleteCoursePreviewLoading, setDeleteCoursePreviewLoading] = useState(false);
+
+  // Course Merge Modal state
+  const [courseMergeModalOpen, setCourseMergeModalOpen] = useState(false);
+  const [courseMergeSourceIds, setCourseMergeSourceIds] = useState<string[]>([]);
+  const [courseMergeTargetId, setCourseMergeTargetId] = useState('');
+  const [courseMergeDeleteSources, setCourseMergeDeleteSources] = useState(true);
+  const [courseMergePreview, setCourseMergePreview] = useState<CourseMergePreviewResult | null>(null);
+  const [courseMergePreviewLoading, setCourseMergePreviewLoading] = useState(false);
+  const [courseMergeExecuting, setCourseMergeExecuting] = useState(false);
+
+  // Student Account Merge Modal state
+  const [studentMergeModalOpen, setStudentMergeModalOpen] = useState(false);
+  const [studentMergeSearch, setStudentMergeSearch] = useState('');
+  const [studentMergeSourceIds, setStudentMergeSourceIds] = useState<string[]>([]);
+  const [studentMergeTargetId, setStudentMergeTargetId] = useState('');
+  const [studentMergeAfterAction, setStudentMergeAfterAction] =
+    useState<StudentMergeAfterAction>('delete');
+  const [studentMergeNote, setStudentMergeNote] = useState('');
+  const [studentMergeConfirmText, setStudentMergeConfirmText] = useState('');
+  const [studentMergePreview, setStudentMergePreview] = useState<StudentMergePreviewResult | null>(null);
+  const [studentMergePreviewLoading, setStudentMergePreviewLoading] = useState(false);
+  const [studentMergeExecuting, setStudentMergeExecuting] = useState(false);
   const [qFilterDifficulty, setQFilterDifficulty] = useState<QuestionDifficulty | ''>('');
   const [qFilterStatus, setQFilterStatus] = useState<'all' | 'active' | 'inactive'>('all');
   const [qFilterPubStatus, setQFilterPubStatus] = useState<'all' | 'published' | 'draft'>('all');
@@ -1523,14 +1554,89 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
   };
 
+  const openDeleteCourseModal = (course: AdminCourseItem) => {
+    const otherCourse = courses.find((c) => c.id !== course.id);
+    setDeleteCourseTarget(course);
+    setDeleteCourseMode('safe');
+    setDeleteCourseMergeTargetId(otherCourse?.id || '');
+    setDeleteCourseForceConfirm('');
+    setDeleteCoursePreview(null);
+  };
+
+  useEffect(() => {
+    if (
+      !deleteCourseTarget ||
+      deleteCourseMode !== 'merge' ||
+      !deleteCourseMergeTargetId ||
+      deleteCourseMergeTargetId === deleteCourseTarget.id
+    ) {
+      setDeleteCoursePreview(null);
+      return;
+    }
+    let cancelled = false;
+    setDeleteCoursePreviewLoading(true);
+    void api.admin
+      .previewCourseMerge({
+        sourceCourseIds: [deleteCourseTarget.id],
+        targetCourseId: deleteCourseMergeTargetId,
+      })
+      .then((res) => {
+        if (!cancelled) setDeleteCoursePreview(res.preview);
+      })
+      .catch(() => {
+        if (!cancelled) setDeleteCoursePreview(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDeleteCoursePreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deleteCourseTarget, deleteCourseMode, deleteCourseMergeTargetId]);
+
   const handleConfirmDeleteCourse = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteCourseTarget) return;
     const target = deleteCourseTarget;
+
+    if (deleteCourseMode === 'merge') {
+      if (!deleteCourseMergeTargetId || deleteCourseMergeTargetId === target.id) {
+        setFeedback({
+          type: 'err',
+          text: 'Select a destination course to receive registrations, questions, and payments before deleting.',
+        });
+        return;
+      }
+    } else if (deleteCourseMode === 'force') {
+      const typed = deleteCourseForceConfirm.trim().toUpperCase();
+      if (typed !== 'DELETE' && typed !== target.code.trim().toUpperCase()) {
+        setFeedback({
+          type: 'err',
+          text: `Type DELETE or "${target.code}" to confirm permanent force deletion.`,
+        });
+        return;
+      }
+    }
+
     setBusy(true);
     setFeedback(null);
     try {
-      await api.admin.deleteCourse(target.id);
+      let successMessage = `Deleted course "${target.code}".`;
+      if (deleteCourseMode === 'merge') {
+        const res = await api.admin.mergeCourses({
+          sourceCourseIds: [target.id],
+          targetCourseId: deleteCourseMergeTargetId,
+          deleteSourceCourses: true,
+        });
+        successMessage = res.message;
+      } else {
+        const res = await api.admin.deleteCourse(
+          target.id,
+          deleteCourseMode === 'force' ? 'force' : 'safe'
+        );
+        successMessage = res.message || successMessage;
+      }
+
       if (selectedCourseDetailId === target.id) {
         setSelectedCourseDetailId(null);
       }
@@ -1541,7 +1647,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         setSelectedStatsCourseId('');
       }
       setDeleteCourseTarget(null);
-      setFeedback({ type: 'ok', text: `Deleted course "${target.code}".` });
+      setFeedback({ type: 'ok', text: successMessage });
       await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
     } catch (err) {
       setFeedback({
@@ -1550,6 +1656,178 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openCourseMergeModal = (preselectedSourceId?: string) => {
+    const initialSourceIds = preselectedSourceId ? [preselectedSourceId] : [];
+    const fallbackTarget = courses.find((c) => c.id !== preselectedSourceId)?.id || '';
+    setCourseMergeSourceIds(initialSourceIds);
+    setCourseMergeTargetId(fallbackTarget);
+    setCourseMergeDeleteSources(true);
+    setCourseMergePreview(null);
+    setCourseMergeModalOpen(true);
+  };
+
+  const handleLoadCourseMergePreview = async () => {
+    const validSources = courseMergeSourceIds.filter((id) => id !== courseMergeTargetId);
+    if (validSources.length === 0 || !courseMergeTargetId) {
+      setFeedback({
+        type: 'err',
+        text: 'Select at least one source course and a different target course.',
+      });
+      return;
+    }
+    setCourseMergePreviewLoading(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.previewCourseMerge({
+        sourceCourseIds: validSources,
+        targetCourseId: courseMergeTargetId,
+      });
+      setCourseMergePreview(res.preview);
+    } catch (err) {
+      setCourseMergePreview(null);
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to preview course merge.',
+      });
+    } finally {
+      setCourseMergePreviewLoading(false);
+    }
+  };
+
+  const handleExecuteCourseMerge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validSources = courseMergeSourceIds.filter((id) => id !== courseMergeTargetId);
+    if (validSources.length === 0 || !courseMergeTargetId) {
+      setFeedback({
+        type: 'err',
+        text: 'Select at least one source course and a different target course.',
+      });
+      return;
+    }
+    setCourseMergeExecuting(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.mergeCourses({
+        sourceCourseIds: validSources,
+        targetCourseId: courseMergeTargetId,
+        deleteSourceCourses: courseMergeDeleteSources,
+      });
+      if (courseMergeDeleteSources) {
+        if (selectedCourseDetailId && validSources.includes(selectedCourseDetailId)) {
+          setSelectedCourseDetailId(null);
+        }
+        if (editingCourseId && validSources.includes(editingCourseId)) {
+          resetCourseForm();
+        }
+        if (selectedStatsCourseId && validSources.includes(selectedStatsCourseId)) {
+          setSelectedStatsCourseId('');
+        }
+      }
+      setCourseMergeModalOpen(false);
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to merge courses.',
+      });
+    } finally {
+      setCourseMergeExecuting(false);
+    }
+  };
+
+  const openStudentMergeModal = (preselectedSourceId?: string) => {
+    const adminEmailLower = userEmail.trim().toLowerCase();
+    const preselectedUser = preselectedSourceId
+      ? users.find((u) => u.id === preselectedSourceId)
+      : undefined;
+    const isSelfPreselected =
+      Boolean(preselectedUser) &&
+      Boolean(adminEmailLower) &&
+      preselectedUser!.email.toLowerCase() === adminEmailLower;
+    const initialSources =
+      preselectedSourceId && !isSelfPreselected ? [preselectedSourceId] : [];
+    const fallbackTarget =
+      users.find((u) => u.id !== preselectedSourceId && u.role === 'student')?.id ||
+      users.find((u) => u.id !== preselectedSourceId)?.id ||
+      '';
+    setStudentMergeSearch('');
+    setStudentMergeSourceIds(initialSources);
+    setStudentMergeTargetId(fallbackTarget);
+    setStudentMergeAfterAction('delete');
+    setStudentMergeNote('');
+    setStudentMergeConfirmText('');
+    setStudentMergePreview(null);
+    setStudentMergeModalOpen(true);
+  };
+
+  const handleLoadStudentMergePreview = async () => {
+    const validSources = studentMergeSourceIds.filter((id) => id !== studentMergeTargetId);
+    if (validSources.length === 0 || !studentMergeTargetId) {
+      setFeedback({
+        type: 'err',
+        text: 'Select at least one duplicate source student and a different primary target student.',
+      });
+      return;
+    }
+    setStudentMergePreviewLoading(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.previewStudentMerge({
+        sourceUserIds: validSources,
+        targetUserId: studentMergeTargetId,
+      });
+      setStudentMergePreview(res.preview);
+    } catch (err) {
+      setStudentMergePreview(null);
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to preview student account merge.',
+      });
+    } finally {
+      setStudentMergePreviewLoading(false);
+    }
+  };
+
+  const handleExecuteStudentMerge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validSources = studentMergeSourceIds.filter((id) => id !== studentMergeTargetId);
+    if (validSources.length === 0 || !studentMergeTargetId) {
+      setFeedback({
+        type: 'err',
+        text: 'Select at least one duplicate source student and a different primary target student.',
+      });
+      return;
+    }
+    if (studentMergeConfirmText.trim().toUpperCase() !== 'MERGE') {
+      setFeedback({
+        type: 'err',
+        text: 'Type MERGE to confirm transferring all records into the primary student account.',
+      });
+      return;
+    }
+    setStudentMergeExecuting(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.mergeStudents({
+        sourceUserIds: validSources,
+        targetUserId: studentMergeTargetId,
+        afterMergeAction: studentMergeAfterAction,
+        note: studentMergeNote.trim() || undefined,
+      });
+      setStudentMergeModalOpen(false);
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to merge student accounts.',
+      });
+    } finally {
+      setStudentMergeExecuting(false);
     }
   };
 
@@ -2578,8 +2856,19 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         {/* COURSE MANAGEMENT */}
         {section === 'courses' && (
           <div className="space-y-5">
-            <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/70 border border-[#d6e4fa] dark:border-slate-700 px-4 py-3 text-xs font-semibold text-[#082252] dark:text-blue-200">
-              Set the student registration price (₦) for each course below (minimum ₦100). Net course value updates automatically after Paystack fee reserve, or you can fine-tune it manually.
+            <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/70 border border-[#d6e4fa] dark:border-slate-700 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs font-semibold text-[#082252] dark:text-blue-200">
+                Set the student registration price (₦) for each course below (minimum ₦100). Use Merge Courses to combine duplicate courses cleanly, or click Delete on any course row to remove or merge it.
+              </p>
+              <button
+                type="button"
+                disabled={busy || courses.length < 2}
+                onClick={() => openCourseMergeModal()}
+                className="shrink-0 px-3.5 py-2 rounded-xl bg-[#082252] hover:bg-[#0b337a] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                <span>Merge Courses</span>
+              </button>
             </div>
 
             <form
@@ -3117,9 +3406,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => setDeleteCourseTarget(c)}
+                              onClick={() => openDeleteCourseModal(c)}
                               className="p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg disabled:opacity-50"
-                              title="Delete course"
+                              title="Delete or merge course"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -6012,6 +6301,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 >
                   Search ({users.length})
                 </button>
+
+                <button
+                  type="button"
+                  disabled={busy || users.length < 2}
+                  onClick={() => openStudentMergeModal()}
+                  className="px-3.5 py-2 rounded-lg bg-[#082252] hover:bg-[#0b337a] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <GitMerge className="w-3.5 h-3.5" />
+                  <span>Merge Students</span>
+                </button>
               </div>
             </div>
 
@@ -6124,6 +6423,20 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                           >
                             <Ban className="w-3.5 h-3.5" />
                             <span>Suspend</span>
+                          </button>
+                        )}
+
+                        {(!userEmail ||
+                          u.email.toLowerCase() !== userEmail.trim().toLowerCase()) && (
+                          <button
+                            type="button"
+                            disabled={busy || users.length < 2}
+                            onClick={() => openStudentMergeModal(u.id)}
+                            className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/60 text-xs font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                            title="Merge this duplicate account into another primary student account"
+                          >
+                            <GitMerge className="w-3.5 h-3.5" />
+                            <span>Merge</span>
                           </button>
                         )}
 
@@ -8124,40 +8437,166 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         </div>
       )}
 
-      {/* Delete Course Confirmation Modal */}
+      {/* Delete / Merge-then-Delete / Force Delete Course Modal */}
       {deleteCourseTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/70 backdrop-blur-[1px]">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900 shadow-2xl overflow-hidden">
-            <div className="bg-red-600 text-white px-4 py-3 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-5 h-5" />
-                <h3 className="text-sm sm:text-base font-extrabold">
-                  Delete Course
-                </h3>
+          <div className="w-full max-w-xl max-h-[92dvh] rounded-2xl bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900 shadow-2xl flex flex-col overflow-hidden">
+            <div className="bg-red-600 text-white px-4 py-3 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold truncate">
+                    Delete or Merge Course
+                  </h3>
+                  <p className="text-[11px] text-red-100 truncate">
+                    {deleteCourseTarget.code} — {deleteCourseTarget.title}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => setDeleteCourseTarget(null)}
-                className="p-1 rounded-lg hover:bg-white/15"
+                className="p-1 rounded-lg hover:bg-white/15 shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleConfirmDeleteCourse} className="p-4 space-y-3">
-              <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 p-3 text-xs text-red-800 dark:text-red-200 space-y-1.5">
-                <div className="font-extrabold">
-                  {deleteCourseTarget.code} — {deleteCourseTarget.title}
+            <form onSubmit={handleConfirmDeleteCourse} className="p-4 space-y-3.5 overflow-y-auto flex-1 text-xs">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-extrabold text-slate-900 dark:text-white">
+                    {deleteCourseTarget.code} — {deleteCourseTarget.title}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {deleteCourseTarget.level} · {deleteCourseTarget.questionCount} active question(s) ·{' '}
+                    {deleteCourseTarget.totalRegistrations} registration(s)
+                  </div>
                 </div>
-                <p>
-                  This deletes the course itself from the catalog (together with its questions).
-                  Courses with existing payment records, registrations, or CBT exam attempts cannot
-                  be deleted; use <strong>Clear Qs</strong> if you only want to remove questions.
-                </p>
               </div>
 
-              <div className="flex justify-end gap-2 pt-1">
+              <div className="space-y-2">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                  <input
+                    type="radio"
+                    name="delete-course-mode"
+                    checked={deleteCourseMode === 'safe'}
+                    onChange={() => setDeleteCourseMode('safe')}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-extrabold text-slate-900 dark:text-white">
+                      Safe Delete (Unused Course Only)
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Deletes the course and its questions only if there are no registrations, payments, package links, CBT grants, or exam attempts.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/20 cursor-pointer hover:bg-blue-50/70">
+                  <input
+                    type="radio"
+                    name="delete-course-mode"
+                    checked={deleteCourseMode === 'merge'}
+                    onChange={() => setDeleteCourseMode('merge')}
+                    className="mt-0.5"
+                  />
+                  <div className="flex-1 space-y-2">
+                    <div>
+                      <div className="font-extrabold text-[#0b337a] dark:text-blue-300">
+                        Merge into Another Course &amp; Delete (Recommended for Duplicates)
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                        Moves all questions, payments, student registrations, CBT grants, package links, study materials, and exam sessions to the target course before removing {deleteCourseTarget.code}.
+                      </div>
+                    </div>
+
+                    {deleteCourseMode === 'merge' && (
+                      <div className="space-y-2 pt-1">
+                        <select
+                          value={deleteCourseMergeTargetId}
+                          onChange={(e) => setDeleteCourseMergeTargetId(e.target.value)}
+                          className="w-full rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+                        >
+                          <option value="">Select destination course...</option>
+                          {courses
+                            .filter((c) => c.id !== deleteCourseTarget.id)
+                            .map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.code} — {c.title} ({c.questionCount} Qs · {c.totalRegistrations} regs)
+                              </option>
+                            ))}
+                        </select>
+
+                        {deleteCoursePreviewLoading && (
+                          <div className="text-[11px] text-blue-700 dark:text-blue-300 font-semibold">
+                            Calculating records to transfer...
+                          </div>
+                        )}
+                        {deleteCoursePreview && !deleteCoursePreviewLoading && (
+                          <div className="rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 p-2.5 text-[11px] grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                            <div>
+                              <span className="text-slate-500">Questions:</span>{' '}
+                              <strong>{deleteCoursePreview.totals.questions}</strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Registrations:</span>{' '}
+                              <strong>{deleteCoursePreview.totals.registrations}</strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Payments:</span>{' '}
+                              <strong>{deleteCoursePreview.totals.payments}</strong>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Exams:</span>{' '}
+                              <strong>{deleteCoursePreview.totals.examSessions}</strong>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-red-200 dark:border-red-900 bg-red-50/40 dark:bg-red-950/20 cursor-pointer hover:bg-red-50/70">
+                  <input
+                    type="radio"
+                    name="delete-course-mode"
+                    checked={deleteCourseMode === 'force'}
+                    onChange={() => setDeleteCourseMode('force')}
+                    className="mt-0.5"
+                  />
+                  <div className="flex-1 space-y-2">
+                    <div>
+                      <div className="font-extrabold text-red-700 dark:text-red-300">
+                        Force Permanently Delete Course &amp; Dependencies
+                      </div>
+                      <div className="text-[11px] text-red-700 dark:text-red-300">
+                        Removes the course, its questions, package links, registrations, CBT grants, and exam sessions even if active records exist (payment ledger rows remain preserved without course link).
+                      </div>
+                    </div>
+
+                    {deleteCourseMode === 'force' && (
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-bold text-red-800 dark:text-red-200 mb-1">
+                          Type <strong>DELETE</strong> or <strong>{deleteCourseTarget.code}</strong> to confirm
+                        </label>
+                        <input
+                          type="text"
+                          value={deleteCourseForceConfirm}
+                          onChange={(e) => setDeleteCourseForceConfirm(e.target.value)}
+                          placeholder={`Type DELETE or ${deleteCourseTarget.code}`}
+                          className="w-full rounded-lg border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
                   disabled={busy}
@@ -8168,11 +8607,532 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                  disabled={
+                    busy ||
+                    (deleteCourseMode === 'merge' &&
+                      (!deleteCourseMergeTargetId ||
+                        deleteCourseMergeTargetId === deleteCourseTarget.id)) ||
+                    (deleteCourseMode === 'force' &&
+                      deleteCourseForceConfirm.trim().toUpperCase() !== 'DELETE' &&
+                      deleteCourseForceConfirm.trim().toUpperCase() !==
+                        deleteCourseTarget.code.trim().toUpperCase())
+                  }
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                    deleteCourseMode === 'merge'
+                      ? 'bg-[#0a58ed] hover:bg-[#0044b8]'
+                      : 'bg-red-600 hover:bg-red-700'
+                  }`}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>{busy ? 'Deleting...' : `Delete ${deleteCourseTarget.code}`}</span>
+                  {deleteCourseMode === 'merge' ? (
+                    <GitMerge className="w-3.5 h-3.5" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {busy
+                      ? 'Processing...'
+                      : deleteCourseMode === 'merge'
+                        ? `Merge & Delete ${deleteCourseTarget.code}`
+                        : deleteCourseMode === 'force'
+                          ? `Force Delete ${deleteCourseTarget.code}`
+                          : `Delete ${deleteCourseTarget.code}`}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Merge Multiple Courses Modal */}
+      {courseMergeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/65 backdrop-blur-[1px]">
+          <div className="w-full max-w-2xl max-h-[92dvh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+            <div className="bg-[#082252] text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <GitMerge className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold truncate">
+                    Merge Courses
+                  </h3>
+                  <p className="text-[11px] text-blue-100 truncate">
+                    Combine one or more duplicate courses into a single target course safely without losing registrations or payments.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={courseMergeExecuting}
+                onClick={() => setCourseMergeModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/15 shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleExecuteCourseMerge} className="p-4 space-y-4 overflow-y-auto flex-1 text-xs sm:text-sm">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                    1. Source Course(s) to Merge From ({courseMergeSourceIds.length} selected)
+                  </label>
+                  <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
+                    {courses.map((c) => {
+                      const isTarget = c.id === courseMergeTargetId;
+                      const checked = courseMergeSourceIds.includes(c.id);
+                      return (
+                        <label
+                          key={c.id}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 cursor-pointer ${
+                            isTarget
+                              ? 'opacity-45 cursor-not-allowed bg-slate-50 dark:bg-slate-800/40'
+                              : checked
+                                ? 'bg-blue-50 dark:bg-blue-950/30'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              disabled={isTarget}
+                              checked={checked}
+                              onChange={() => {
+                                setCourseMergePreview(null);
+                                setCourseMergeSourceIds((prev) =>
+                                  prev.includes(c.id)
+                                    ? prev.filter((id) => id !== c.id)
+                                    : [...prev, c.id]
+                                );
+                              }}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 dark:text-white text-xs truncate">
+                                {c.code} — {c.title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 tabular-nums">
+                                {c.questionCount} Qs · {c.totalRegistrations} regs
+                              </div>
+                            </div>
+                          </div>
+                          {isTarget && (
+                            <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400">
+                              Target
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                      2. Destination Target Course (To Keep)
+                    </label>
+                    <select
+                      value={courseMergeTargetId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setCourseMergeTargetId(nextId);
+                        setCourseMergeSourceIds((prev) => prev.filter((id) => id !== nextId));
+                        setCourseMergePreview(null);
+                      }}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="">Select destination target course...</option>
+                      {courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.title} ({c.questionCount} Qs · {c.totalRegistrations} regs)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="flex items-start gap-2 rounded-xl border border-slate-200 dark:border-slate-700 p-3 bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={courseMergeDeleteSources}
+                      onChange={(e) => setCourseMergeDeleteSources(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <div className="text-xs">
+                      <div className="font-extrabold text-slate-900 dark:text-white">
+                        Delete merged source course(s) after transfer
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Recommended when removing duplicate courses after moving all questions, packages, payments, and student access to the destination course.
+                      </div>
+                    </div>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={
+                      courseMergePreviewLoading ||
+                      courseMergeSourceIds.filter((id) => id !== courseMergeTargetId).length === 0 ||
+                      !courseMergeTargetId
+                    }
+                    onClick={() => void handleLoadCourseMergePreview()}
+                    className="w-full px-3.5 py-2 rounded-xl border border-[#0a58ed] text-[#0a58ed] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 text-xs font-extrabold disabled:opacity-50"
+                  >
+                    {courseMergePreviewLoading ? 'Loading Preview...' : 'Preview Course Merge Impact'}
+                  </button>
+                </div>
+              </div>
+
+              {courseMergePreview && (
+                <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/20 p-3.5 space-y-2 text-xs">
+                  <div className="font-extrabold text-[#082252] dark:text-blue-200">
+                    Merging {courseMergePreview.sourceCourses.map((s) => s.code).join(', ')} →{' '}
+                    {courseMergePreview.targetCourse.code} ({courseMergePreview.targetCourse.title})
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Questions</div>
+                      <div className="font-extrabold text-sm">{courseMergePreview.totals.questions}</div>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Registrations</div>
+                      <div className="font-extrabold text-sm">{courseMergePreview.totals.registrations}</div>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Payments</div>
+                      <div className="font-extrabold text-sm">{courseMergePreview.totals.payments}</div>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Exam Sessions</div>
+                      <div className="font-extrabold text-sm">{courseMergePreview.totals.examSessions}</div>
+                    </div>
+                  </div>
+                  {courseMergePreview.totals.conflictingStudentsCount > 0 && (
+                    <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                      Note: {courseMergePreview.totals.conflictingStudentsCount} student(s) already have active access to {courseMergePreview.targetCourse.code}; duplicate active registrations/grants will be cleanly consolidated without removing their access.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={courseMergeExecuting}
+                  onClick={() => setCourseMergeModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    courseMergeExecuting ||
+                    courseMergeSourceIds.filter((id) => id !== courseMergeTargetId).length === 0 ||
+                    !courseMergeTargetId
+                  }
+                  className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <GitMerge className="w-4 h-4" />
+                  <span>
+                    {courseMergeExecuting
+                      ? 'Merging Courses...'
+                      : courseMergeDeleteSources
+                        ? 'Merge Courses & Delete Source(s)'
+                        : 'Merge Courses (Keep Source)'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Merge Duplicate Student Accounts Modal */}
+      {studentMergeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/65 backdrop-blur-[1px]">
+          <div className="w-full max-w-3xl max-h-[92dvh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+            <div className="bg-[#082252] text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <GitMerge className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold truncate">
+                    Merge Duplicate Student Accounts
+                  </h3>
+                  <p className="text-[11px] text-blue-100 truncate">
+                    Transfer payments, course registrations, package unlocks, CBT grants, exam attempts, and study material purchases into one primary student account.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={studentMergeExecuting}
+                onClick={() => setStudentMergeModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/15 shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleExecuteStudentMerge} className="p-4 space-y-4 overflow-y-auto flex-1 text-xs sm:text-sm">
+              <div>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={studentMergeSearch}
+                    onChange={(e) => setStudentMergeSearch(e.target.value)}
+                    placeholder="Filter accounts by name, email, registration number, username, or WhatsApp..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold"
+                  />
+                </div>
+              </div>
+
+              {(() => {
+                const q = studentMergeSearch.trim().toLowerCase();
+                const filteredUsers = users.filter((u) => {
+                  if (!q) return true;
+                  return (
+                    u.fullName.toLowerCase().includes(q) ||
+                    u.email.toLowerCase().includes(q) ||
+                    u.username.toLowerCase().includes(q) ||
+                    (u.registrationCode || '').toLowerCase().includes(q) ||
+                    (u.whatsappNumber || '').toLowerCase().includes(q)
+                  );
+                });
+                const adminEmailLower = userEmail.trim().toLowerCase();
+                const sourceCandidates = filteredUsers.filter(
+                  (u) =>
+                    (!adminEmailLower || u.email.toLowerCase() !== adminEmailLower) &&
+                    (isSuperAdmin || u.role === 'student')
+                );
+                const targetCandidates = filteredUsers.filter(
+                  (u) => isSuperAdmin || u.role === 'student'
+                );
+
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                        1. Duplicate Source Student(s) to Merge Away ({studentMergeSourceIds.length})
+                      </label>
+                      <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
+                        {sourceCandidates.length === 0 ? (
+                          <div className="p-4 text-center text-xs text-slate-500">
+                            No matching accounts found.
+                          </div>
+                        ) : (
+                          sourceCandidates.map((u) => {
+                            const isTarget = u.id === studentMergeTargetId;
+                            const checked = studentMergeSourceIds.includes(u.id);
+                            return (
+                              <label
+                                key={u.id}
+                                className={`flex items-center justify-between gap-2 px-3 py-2 cursor-pointer ${
+                                  isTarget
+                                    ? 'opacity-45 cursor-not-allowed bg-slate-50 dark:bg-slate-800/40'
+                                    : checked
+                                      ? 'bg-amber-50 dark:bg-amber-950/30'
+                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    disabled={isTarget}
+                                    checked={checked}
+                                    onChange={() => {
+                                      setStudentMergePreview(null);
+                                      setStudentMergeSourceIds((prev) =>
+                                        prev.includes(u.id)
+                                          ? prev.filter((id) => id !== u.id)
+                                          : [...prev, u.id]
+                                      );
+                                    }}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-slate-900 dark:text-white text-xs truncate">
+                                      {u.fullName}{' '}
+                                      {u.registrationCode ? `(${u.registrationCode})` : ''}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 truncate">
+                                      {u.email} · @{u.username}
+                                    </div>
+                                  </div>
+                                </div>
+                                {isTarget && (
+                                  <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-400">
+                                    Primary
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                          2. Primary Target Account (To Keep)
+                        </label>
+                        <select
+                          value={studentMergeTargetId}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setStudentMergeTargetId(nextId);
+                            setStudentMergeSourceIds((prev) => prev.filter((id) => id !== nextId));
+                            setStudentMergePreview(null);
+                          }}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold"
+                        >
+                          <option value="">Select primary student account...</option>
+                          {targetCandidates.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.fullName} — {u.email}
+                              {u.registrationCode ? ` (${u.registrationCode})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                          3. Action on Merged Source Account(s)
+                        </label>
+                        <select
+                          value={studentMergeAfterAction}
+                          onChange={(e) =>
+                            setStudentMergeAfterAction(e.target.value as StudentMergeAfterAction)
+                          }
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold"
+                        >
+                          <option value="delete">
+                            Permanently delete duplicate source account(s) after transfer
+                          </option>
+                          <option value="suspend">
+                            Keep source account(s) suspended with merge note
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                          Audit Note (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={studentMergeNote}
+                          onChange={(e) => setStudentMergeNote(e.target.value)}
+                          placeholder="e.g. Consolidated duplicate registration accounts for student"
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={
+                          studentMergePreviewLoading ||
+                          studentMergeSourceIds.filter((id) => id !== studentMergeTargetId).length ===
+                            0 ||
+                          !studentMergeTargetId
+                        }
+                        onClick={() => void handleLoadStudentMergePreview()}
+                        className="w-full px-3.5 py-2 rounded-xl border border-[#0a58ed] text-[#0a58ed] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 text-xs font-extrabold disabled:opacity-50"
+                      >
+                        {studentMergePreviewLoading
+                          ? 'Inspecting Account Records...'
+                          : 'Preview Student Merge Impact'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {studentMergePreview && (
+                <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/20 p-3.5 space-y-2.5 text-xs">
+                  <div className="font-extrabold text-[#082252] dark:text-blue-200">
+                    Merging {studentMergePreview.sourceStudents.length} duplicate account(s) →{' '}
+                    {studentMergePreview.targetStudent.fullName} (
+                    {studentMergePreview.targetStudent.email})
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Payments</div>
+                      <div className="font-extrabold text-sm">
+                        {studentMergePreview.totals.payments} ({studentMergePreview.totals.successfulPayments} paid)
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Course / Package Regs</div>
+                      <div className="font-extrabold text-sm">
+                        {studentMergePreview.totals.activeCourseRegistrations} /{' '}
+                        {studentMergePreview.totals.activePackageRegistrations}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">CBT Grants / Exams</div>
+                      <div className="font-extrabold text-sm">
+                        {studentMergePreview.totals.activeCbtGrants} /{' '}
+                        {studentMergePreview.totals.examSessions}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500">Materials / Challenges</div>
+                      <div className="font-extrabold text-sm">
+                        {studentMergePreview.totals.materialPurchases} /{' '}
+                        {studentMergePreview.totals.rewardChallenges}
+                      </div>
+                    </div>
+                  </div>
+                  {studentMergePreview.warnings.length > 0 && (
+                    <div className="space-y-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                      {studentMergePreview.warnings.map((w, idx) => (
+                        <div key={idx}>• {w}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                  Type <strong>MERGE</strong> to confirm transferring all selected student records
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={studentMergeConfirmText}
+                  onChange={(e) => setStudentMergeConfirmText(e.target.value)}
+                  placeholder="Type MERGE to confirm"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={studentMergeExecuting}
+                  onClick={() => setStudentMergeModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    studentMergeExecuting ||
+                    studentMergeSourceIds.filter((id) => id !== studentMergeTargetId).length === 0 ||
+                    !studentMergeTargetId ||
+                    studentMergeConfirmText.trim().toUpperCase() !== 'MERGE'
+                  }
+                  className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <GitMerge className="w-4 h-4" />
+                  <span>
+                    {studentMergeExecuting
+                      ? 'Merging Student Accounts...'
+                      : 'Execute Student Merge'}
+                  </span>
                 </button>
               </div>
             </form>

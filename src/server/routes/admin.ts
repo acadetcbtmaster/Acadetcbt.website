@@ -104,9 +104,20 @@ import {
   getCourseCbtReadiness,
 } from '../lib/questionStats.js';
 import {
+  CourseMergeDeleteError,
+  deleteCourseSafelyOrForce,
+  mergeCourses,
+  previewCourseMerge,
+} from '../lib/courseMergeDelete.js';
+import {
   lookupStudentCredentialsForSuperAdmin,
   setStudentPasswordBySuperAdmin,
 } from '../lib/studentCredentials.js';
+import {
+  mergeStudentAccounts,
+  previewStudentMerge,
+  StudentMergeError,
+} from '../lib/studentMerge.js';
 import {
   handleApiError,
   requireAuth,
@@ -778,6 +789,57 @@ router.delete('/courses/:id/questions', async (req, res) => {
   }
 });
 
+router.post('/courses/merge/preview', async (req, res) => {
+  try {
+    const schema = z.object({
+      sourceCourseIds: z
+        .array(z.string().uuid('Invalid source course ID.'))
+        .min(1, 'Select at least one source course to merge.'),
+      targetCourseId: z.string().uuid('Valid target course ID is required.'),
+    });
+    const parsed = schema.parse(req.body ?? {});
+    const preview = await previewCourseMerge(parsed);
+    res.json({ preview });
+  } catch (err) {
+    if (err instanceof CourseMergeDeleteError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    handleApiError(res, err, 'previewing course merge');
+  }
+});
+
+router.post('/courses/merge', async (req, res) => {
+  try {
+    const schema = z.object({
+      sourceCourseIds: z
+        .array(z.string().uuid('Invalid source course ID.'))
+        .min(1, 'Select at least one source course to merge.'),
+      targetCourseId: z.string().uuid('Valid target course ID is required.'),
+      deleteSourceCourses: z.boolean().optional().default(true),
+    });
+    const parsed = schema.parse(req.body ?? {});
+    const result = await mergeCourses({
+      sourceCourseIds: parsed.sourceCourseIds,
+      targetCourseId: parsed.targetCourseId,
+      deleteSourceCourses: parsed.deleteSourceCourses,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+      },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof CourseMergeDeleteError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    handleApiError(res, err, 'merging courses');
+  }
+});
+
 router.delete('/courses/:id', async (req, res) => {
   try {
     const courseIdParsed = z.string().uuid('Valid course ID is required.').safeParse(req.params.id);
@@ -785,63 +847,34 @@ router.delete('/courses/:id', async (req, res) => {
       res.status(400).json({ error: 'Valid course ID is required.' });
       return;
     }
-    const pool = getPool();
-    const courseId = courseIdParsed.data;
-
-    // Safe delete check: do not delete if payments, registrations, packages, access grants, or exam sessions depend on it
-    const depRes = await pool.query<{
-      payCount: number;
-      regCount: number;
-      sessCount: number;
-      pkgCount: number;
-      grantCount: number;
-    }>(
-      `SELECT
-         (SELECT COUNT(*)::int FROM payments WHERE course_id = $1) AS "payCount",
-         (SELECT COUNT(*)::int FROM course_registrations WHERE course_id = $1) AS "regCount",
-         (SELECT COUNT(*)::int FROM exam_sessions WHERE course_id = $1) AS "sessCount",
-         (SELECT COUNT(*)::int FROM registration_package_courses WHERE course_id = $1) AS "pkgCount",
-         (SELECT COUNT(*)::int FROM student_cbt_access_grants WHERE course_id = $1) AS "grantCount"`,
-      [courseId]
-    );
-    const deps = depRes.rows[0];
-    if (
-      deps &&
-      (deps.payCount > 0 ||
-        deps.regCount > 0 ||
-        deps.sessCount > 0 ||
-        deps.pkgCount > 0 ||
-        deps.grantCount > 0)
-    ) {
-      res.status(409).json({
-        error:
-          'Cannot delete a course that has existing payment records, registrations, package links, CBT grants, or exam attempts. Unpublish or archive it instead.',
-      });
+    const rawMode =
+      typeof req.query.mode === 'string'
+        ? req.query.mode
+        : typeof req.body?.mode === 'string'
+          ? req.body.mode
+          : 'safe';
+    const modeParsed = z.enum(['safe', 'force']).safeParse(rawMode);
+    if (!modeParsed.success) {
+      res.status(400).json({ error: 'Delete mode must be either "safe" or "force".' });
       return;
     }
 
-    const db = getDb();
-    const [deleted] = await db
-      .delete(courses)
-      .where(eq(courses.id, courseId))
-      .returning({ id: courses.id, code: courses.code });
-
-    if (!deleted) {
-      res.status(404).json({ error: 'Course not found.' });
-      return;
-    }
-
-    await writeAuditLog({
-      actorUserId: req.user!.id,
-      action: 'admin.course.delete',
-      entityType: 'course',
-      entityId: deleted.id,
-      metadata: { code: deleted.code },
+    const result = await deleteCourseSafelyOrForce({
+      courseId: courseIdParsed.data,
+      mode: modeParsed.data,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+      },
       ipAddress: req.ip,
     });
-
-    res.json({ deletedId: deleted.id });
+    res.json(result);
   } catch (err) {
+    if (err instanceof CourseMergeDeleteError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
     handleApiError(res, err, 'deleting course');
   }
 });
@@ -3716,6 +3749,65 @@ router.get('/users', async (req, res) => {
     });
   } catch (err) {
     handleApiError(res, err, 'listing users');
+  }
+});
+
+router.post('/users/merge/preview', async (req, res) => {
+  try {
+    const schema = z.object({
+      sourceUserIds: z
+        .array(z.string().uuid('Invalid source student ID.'))
+        .min(1, 'Select at least one duplicate source account.'),
+      targetUserId: z.string().uuid('Valid primary target account ID is required.'),
+    });
+    const parsed = schema.parse(req.body ?? {});
+    const preview = await previewStudentMerge({
+      sourceUserIds: parsed.sourceUserIds,
+      targetUserId: parsed.targetUserId,
+      actorUserId: req.user!.id,
+      actorRole: req.user!.role,
+    });
+    res.json({ preview });
+  } catch (err) {
+    if (err instanceof StudentMergeError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    handleApiError(res, err, 'previewing student account merge');
+  }
+});
+
+router.post('/users/merge', async (req, res) => {
+  try {
+    const schema = z.object({
+      sourceUserIds: z
+        .array(z.string().uuid('Invalid source student ID.'))
+        .min(1, 'Select at least one duplicate source account.'),
+      targetUserId: z.string().uuid('Valid primary target account ID is required.'),
+      afterMergeAction: z.enum(['delete', 'suspend']).default('delete'),
+      note: z.string().trim().max(500).optional(),
+    });
+    const parsed = schema.parse(req.body ?? {});
+    const result = await mergeStudentAccounts({
+      sourceUserIds: parsed.sourceUserIds,
+      targetUserId: parsed.targetUserId,
+      afterMergeAction: parsed.afterMergeAction,
+      note: parsed.note,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+        role: req.user!.role,
+      },
+      ipAddress: req.ip,
+    });
+    res.json(result);
+  } catch (err) {
+    if (err instanceof StudentMergeError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    handleApiError(res, err, 'merging student accounts');
   }
 });
 

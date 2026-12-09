@@ -19,6 +19,9 @@ import type {
   AiSettingsSummary,
   AnnouncementItem,
   CourseCatalogueItem,
+  CourseForceDeleteResult,
+  CourseMergePreviewResult,
+  CourseMergeResult,
   DifficultyLevel,
   FounderProfileData,
   GradedExamQuestion,
@@ -67,6 +70,9 @@ import type {
   SafeUser,
   SiteBrandingData,
   StudentMaterialPurchaseItem,
+  StudentMergeAfterAction,
+  StudentMergePreviewResult,
+  StudentMergeResult,
   StudentMigrationEditDetail,
   StudentMigrationLogItem,
   StudentNotificationItem,
@@ -664,8 +670,28 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       }),
-    deleteCourse: (id: string) =>
-      request<{ deletedId: string }>(`/api/admin/courses/${id}`, { method: 'DELETE' }),
+    deleteCourse: (id: string, mode: 'safe' | 'force' = 'safe') =>
+      request<CourseForceDeleteResult>(
+        `/api/admin/courses/${encodeURIComponent(id)}?mode=${encodeURIComponent(mode)}`,
+        { method: 'DELETE' }
+      ),
+    previewCourseMerge: (payload: {
+      sourceCourseIds: string[];
+      targetCourseId: string;
+    }) =>
+      request<{ preview: CourseMergePreviewResult }>('/api/admin/courses/merge/preview', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    mergeCourses: (payload: {
+      sourceCourseIds: string[];
+      targetCourseId: string;
+      deleteSourceCourses?: boolean;
+    }) =>
+      request<CourseMergeResult>('/api/admin/courses/merge', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
     clearCourseQuestions: (courseId: string) =>
       request<{
         courseId: string;
@@ -1251,6 +1277,24 @@ export const api = {
         message: string;
       }>(`/api/admin/users/${id}`, {
         method: 'DELETE',
+        body: JSON.stringify(payload),
+      }),
+    previewStudentMerge: (payload: {
+      sourceUserIds: string[];
+      targetUserId: string;
+    }) =>
+      request<{ preview: StudentMergePreviewResult }>('/api/admin/users/merge/preview', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    mergeStudents: (payload: {
+      sourceUserIds: string[];
+      targetUserId: string;
+      afterMergeAction: StudentMergeAfterAction;
+      note?: string;
+    }) =>
+      request<StudentMergeResult>('/api/admin/users/merge', {
+        method: 'POST',
         body: JSON.stringify(payload),
       }),
     sendUserNotification: (id: string, payload: { title: string; message: string }) =>

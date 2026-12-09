@@ -412,8 +412,39 @@ async function verifyUpgrade() {
       adminConsoleSrc.includes('Approve Bank Transfer Receipt') &&
       adminConsoleSrc.includes('Load All Database Data') &&
       adminConsoleSrc.includes('Load Saved Backup Export File (.json) to Payment Transactions') &&
-      adminConsoleSrc.includes('Load Backup to Payment Ledger'),
-    'AdminConsole must include PAYMENT VERIFICATION LOGS, bank transfer approval modal, full DB reload button, and backup restore UI'
+      adminConsoleSrc.includes('Load Backup to Payment Ledger') &&
+      adminConsoleSrc.includes('Merge Courses') &&
+      adminConsoleSrc.includes('Force Permanently Delete Course') &&
+      adminConsoleSrc.includes('Merge Students') &&
+      adminConsoleSrc.includes('Merge Duplicate Student Accounts'),
+    'AdminConsole must include PAYMENT VERIFICATION LOGS, bank transfer approval modal, full DB reload button, backup restore UI, Course Merge, Force/Merge Delete, and Student Merge UI'
+  );
+
+  const [courseMergeSrc, studentMergeSrc] = await Promise.all([
+    fs.readFile(path.resolve(process.cwd(), 'src/server/lib/courseMergeDelete.ts'), 'utf-8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/server/lib/studentMerge.ts'), 'utf-8'),
+  ]);
+  assert.ok(
+    courseMergeSrc.includes('mergeCourses') &&
+      courseMergeSrc.includes('deleteCourseSafelyOrForce') &&
+      courseMergeSrc.includes('acadet_course_merge_delete') &&
+      courseMergeSrc.includes('COURSE_HAS_DEPENDENCIES'),
+    'courseMergeDelete.ts must provide advisory-locked course merge and safe/force course delete'
+  );
+  assert.ok(
+    studentMergeSrc.includes('mergeStudentAccounts') &&
+      studentMergeSrc.includes('previewStudentMerge') &&
+      studentMergeSrc.includes('acadet_student_merge') &&
+      studentMergeSrc.includes('CANNOT_DELETE_LAST_SUPER_ADMIN') &&
+      studentMergeSrc.includes('reward_challenge_participants'),
+    'studentMerge.ts must provide advisory-locked student merge with super-admin guard and reward challenge conflict safety'
+  );
+  assert.ok(
+    adminRoutesSrc.includes("router.post('/courses/merge/preview'") &&
+      adminRoutesSrc.includes("router.post('/courses/merge'") &&
+      adminRoutesSrc.includes("router.post('/users/merge/preview'") &&
+      adminRoutesSrc.includes("router.post('/users/merge'"),
+    'admin.ts must expose course merge and student merge preview/execute endpoints'
   );
 
   console.log('[Upgrade Verification] Auditing official logo PNGs, favicons & Organization JSON-LD...');
@@ -851,6 +882,27 @@ async function verifyUpgrade() {
 
     const qStatsRes = await fetch(`${baseUrl}/api/admin/questions/stats`);
     assert.ok(qStatsRes.status === 401 || qStatsRes.status === 503);
+
+    const courseMergeRes = await fetch(`${baseUrl}/api/admin/courses/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourceCourseIds: ['11111111-1111-4111-8111-111111111111'],
+        targetCourseId: '22222222-2222-4222-8222-222222222222',
+      }),
+    });
+    assert.ok(courseMergeRes.status === 401 || courseMergeRes.status === 503);
+
+    const studentMergeRes = await fetch(`${baseUrl}/api/admin/users/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourceUserIds: ['11111111-1111-4111-8111-111111111111'],
+        targetUserId: '22222222-2222-4222-8222-222222222222',
+        afterMergeAction: 'delete',
+      }),
+    });
+    assert.ok(studentMergeRes.status === 401 || studentMergeRes.status === 503);
   } finally {
     delete process.env.PAYSTACK_WEBHOOK_SECRET;
     server.closeAllConnections();
