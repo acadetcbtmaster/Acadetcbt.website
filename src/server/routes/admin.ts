@@ -68,6 +68,7 @@ import {
   uploadObjectBuffer,
 } from '../lib/objectStorage.js';
 import {
+  approveDirectBankTransferPayment,
   PaymentValidationError,
   resolveAdminVerificationLog,
   verifyAndSettleStudentReference,
@@ -3424,6 +3425,14 @@ router.post('/payments/:id/reverify', async (req, res) => {
       return;
     }
 
+    if (payRow.gateway === 'bank_transfer') {
+      res.status(400).json({
+        error:
+          'Direct Bank Transfer records are verified manually by administrators and cannot be re-queried via Paystack.',
+      });
+      return;
+    }
+
     const outcome = await verifyAndSettleStudentReference({
       reference: payRow.paymentReference,
       requestingUser: {
@@ -3452,6 +3461,85 @@ router.post('/payments/:id/reverify', async (req, res) => {
       return;
     }
     handleApiError(res, err, 're-verifying payment');
+  }
+});
+
+const approveBankTransferSchema = z
+  .object({
+    studentId: z.string().uuid('Please select a valid student account.'),
+    scope: z.enum(['package', 'course']),
+    packageId: z.string().uuid('Please select a valid registration package.').optional().nullable(),
+    courseId: z.string().uuid('Please select a valid CBT course.').optional().nullable(),
+    transactionReference: z
+      .string()
+      .trim()
+      .min(4, 'Transaction No. or bank reference must be at least 4 characters.')
+      .max(120, 'Transaction reference cannot exceed 120 characters.'),
+    sessionId: z.string().trim().max(120).optional().nullable(),
+    amountNaira: z.coerce
+      .number()
+      .min(100, 'Transfer amount must be at least ₦100.')
+      .max(10_000_000, 'Transfer amount cannot exceed ₦10,000,000.'),
+    senderDetails: z.string().trim().max(240).optional().nullable(),
+    recipientDetails: z.string().trim().max(240).optional().nullable(),
+    paidAt: z.string().trim().max(64).optional().nullable(),
+    adminNote: z.string().trim().max(500).optional().nullable(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.scope === 'package' && !val.packageId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['packageId'],
+        message: 'Please select a registration package to activate.',
+      });
+    }
+    if (val.scope === 'course' && !val.courseId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['courseId'],
+        message: 'Please select a CBT course to activate.',
+      });
+    }
+  });
+
+router.post('/payments/approve-bank-transfer', async (req, res) => {
+  try {
+    const parsed = approveBankTransferSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid bank transfer approval details.',
+      });
+      return;
+    }
+
+    const data = parsed.data;
+    const result = await approveDirectBankTransferPayment({
+      studentId: data.studentId,
+      scope: data.scope,
+      packageId: data.scope === 'package' ? data.packageId || null : null,
+      courseId: data.scope === 'course' ? data.courseId || null : null,
+      transactionReference: data.transactionReference,
+      sessionId: data.sessionId || null,
+      amountNaira: data.amountNaira,
+      senderDetails: data.senderDetails || null,
+      recipientDetails: data.recipientDetails || null,
+      paidAt: data.paidAt || null,
+      adminNote: data.adminNote || null,
+      admin: {
+        id: req.user!.id,
+        fullName: req.user!.fullName,
+        email: req.user!.email,
+      },
+      ipAddress: req.ip,
+    });
+
+    res.status(201).json(result);
+  } catch (err) {
+    if (err instanceof PaymentValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    handleApiError(res, err, 'approving direct bank transfer');
   }
 });
 

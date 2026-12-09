@@ -3,6 +3,8 @@ import type {
   ActiveExamQuestion,
   ActiveExamSession,
   ActivitySummary,
+  AdminBankTransferApprovePayload,
+  AdminBankTransferApproveResponse,
   AdminCourseItem,
   AdminEmailStatusOverview,
   AdminMaterialSalesReport,
@@ -1032,6 +1034,12 @@ export const api = {
     reverifyPayment: (paymentId: string) =>
       request<PaymentVerifyOutcome>(`/api/admin/payments/${paymentId}/reverify`, {
         method: 'POST',
+      }),
+
+    approveBankTransfer: (payload: AdminBankTransferApprovePayload) =>
+      request<AdminBankTransferApproveResponse>('/api/admin/payments/approve-bank-transfer', {
+        method: 'POST',
+        body: JSON.stringify(payload),
       }),
 
     listVerificationLogs: (filters?: {

@@ -1711,5 +1711,27 @@ export interface SuperAdminStudentCredentialMatch {
   updatedAt: string;
 }
 
+export interface AdminBankTransferApprovePayload {
+  studentId: string;
+  scope: 'package' | 'course';
+  packageId?: string | null;
+  courseId?: string | null;
+  transactionReference: string;
+  sessionId?: string | null;
+  amountNaira: number;
+  senderDetails?: string | null;
+  recipientDetails?: string | null;
+  paidAt?: string | null;
+  adminNote?: string | null;
+}
 
-
+export interface AdminBankTransferApproveResponse {
+  paymentId: string;
+  paymentReference: string;
+  scope: 'package' | 'course';
+  studentName: string;
+  targetLabel: string;
+  unlockedCourseCount: number;
+  receipt: PaymentReceiptData | null;
+  message: string;
+}

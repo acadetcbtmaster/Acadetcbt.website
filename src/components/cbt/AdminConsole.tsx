@@ -304,6 +304,22 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [selectedPayment, setSelectedPayment] = useState<AdminPaymentRecord | null>(null);
   const [adminReceipt, setAdminReceipt] = useState<PaymentReceiptData | null>(null);
 
+  // Direct Bank Transfer Approval Modal
+  const [bankTransferModalOpen, setBankTransferModalOpen] = useState(false);
+  const [btStudentSearch, setBtStudentSearch] = useState('');
+  const [btStudentId, setBtStudentId] = useState('');
+  const [btScope, setBtScope] = useState<'package' | 'course'>('package');
+  const [btPackageId, setBtPackageId] = useState('');
+  const [btCourseId, setBtCourseId] = useState('');
+  const [btAmount, setBtAmount] = useState('');
+  const [btTransactionRef, setBtTransactionRef] = useState('');
+  const [btSessionId, setBtSessionId] = useState('');
+  const [btSenderDetails, setBtSenderDetails] = useState('');
+  const [btRecipientDetails, setBtRecipientDetails] = useState('');
+  const [btPaidAt, setBtPaidAt] = useState('');
+  const [btAdminNote, setBtAdminNote] = useState('');
+  const [btSubmitting, setBtSubmitting] = useState(false);
+
   // Payment Verification Logs & Admin Review
   const [verificationLogs, setVerificationLogs] = useState<AdminPaymentVerificationLog[]>([]);
   const [verificationSummary, setVerificationSummary] = useState<{
@@ -1083,6 +1099,97 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openBankTransferModal = () => {
+    const defaultPkg = packages.find((p) => p.status === 'active') || packages[0] || null;
+    const defaultCourse = courses[0] || null;
+    setBtStudentSearch('');
+    setBtStudentId('');
+    setBtScope(defaultPkg ? 'package' : 'course');
+    setBtPackageId(defaultPkg?.id || '');
+    setBtCourseId(defaultCourse?.id || '');
+    setBtAmount(
+      defaultPkg
+        ? String(defaultPkg.price)
+        : defaultCourse
+          ? String(defaultCourse.registrationFee)
+          : ''
+    );
+    setBtTransactionRef('');
+    setBtSessionId('');
+    setBtSenderDetails('');
+    setBtRecipientDetails('');
+    setBtPaidAt('');
+    setBtAdminNote('');
+    setBankTransferModalOpen(true);
+  };
+
+  const handleApproveBankTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!btStudentId) {
+      setFeedback({ type: 'err', text: 'Select the student account to credit.' });
+      return;
+    }
+    if (btScope === 'package' && !btPackageId) {
+      setFeedback({ type: 'err', text: 'Select the registration package to activate.' });
+      return;
+    }
+    if (btScope === 'course' && !btCourseId) {
+      setFeedback({ type: 'err', text: 'Select the CBT course to activate.' });
+      return;
+    }
+    const cleanRef = btTransactionRef.trim();
+    if (cleanRef.length < 4) {
+      setFeedback({
+        type: 'err',
+        text: 'Enter a valid bank Transaction No. or transfer reference.',
+      });
+      return;
+    }
+    const parsedAmount = Number(btAmount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 100) {
+      setFeedback({
+        type: 'err',
+        text: 'Enter a valid transfer amount of at least ₦100.',
+      });
+      return;
+    }
+
+    setBtSubmitting(true);
+    setFeedback(null);
+    try {
+      const res = await api.admin.approveBankTransfer({
+        studentId: btStudentId,
+        scope: btScope,
+        packageId: btScope === 'package' ? btPackageId : null,
+        courseId: btScope === 'course' ? btCourseId : null,
+        transactionReference: cleanRef,
+        sessionId: btSessionId.trim() || null,
+        amountNaira: parsedAmount,
+        senderDetails: btSenderDetails.trim() || null,
+        recipientDetails: btRecipientDetails.trim() || null,
+        paidAt: btPaidAt ? new Date(btPaidAt).toISOString() : null,
+        adminNote: btAdminNote.trim() || null,
+      });
+
+      setBankTransferModalOpen(false);
+      setFeedback({ type: 'ok', text: res.message });
+      await Promise.all([loadAllAdminData(), onCatalogUpdated()]);
+      if (res.receipt) {
+        setAdminReceipt(res.receipt);
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to verify and approve direct bank transfer.',
+      });
+    } finally {
+      setBtSubmitting(false);
     }
   };
 
@@ -3274,26 +3381,36 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     Payment Records
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Unified Paystack transaction ledger across registration packages and individual courses.
+                    Unified Paystack and approved Direct Bank Transfer ledger across registration packages and individual courses.
                   </p>
                 </div>
-                {(paySearch ||
-                  payStatus ||
-                  payCourseId ||
-                  payPackageId ||
-                  payScope !== 'all' ||
-                  payDateFrom ||
-                  payDateTo) && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      jumpToMainPayments({ search: '', packageId: '', paymentScope: 'all' })
-                    }
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+                    onClick={openBankTransferModal}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm"
                   >
-                    Clear Filters
+                    <Receipt className="w-3.5 h-3.5" />
+                    <span>Approve Bank Transfer Receipt</span>
                   </button>
-                )}
+                  {(paySearch ||
+                    payStatus ||
+                    payCourseId ||
+                    payPackageId ||
+                    payScope !== 'all' ||
+                    payDateFrom ||
+                    payDateTo) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        jumpToMainPayments({ search: '', packageId: '', paymentScope: 'all' })
+                      }
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      Clear Filters
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2.5">
                 <div className="relative lg:col-span-2">
@@ -6552,7 +6669,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
               <div>
                 <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-1">
-                  Paystack Gateway Metadata
+                  {selectedPayment.gateway === 'bank_transfer'
+                    ? 'Direct Bank Transfer Details'
+                    : 'Paystack Gateway Metadata'}
                 </div>
                 <pre className="rounded-xl bg-slate-900 text-slate-100 p-3 text-xs overflow-x-auto max-h-40">
                   {JSON.stringify(selectedPayment.gatewayResponse || {}, null, 2)}
@@ -6590,15 +6709,22 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     <span>View Official Receipt</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleReverifyPayment(selectedPayment.id)}
-                  className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                  <span>Verify with Paystack</span>
-                </button>
+                {selectedPayment.gateway !== 'bank_transfer' ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleReverifyPayment(selectedPayment.id)}
+                    className="px-4 py-2 rounded-xl bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold flex items-center gap-1.5"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                    <span>Verify with Paystack</span>
+                  </button>
+                ) : (
+                  <span className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Approved Direct Bank Transfer</span>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedPayment(null)}
@@ -7751,6 +7877,304 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>{busy ? 'Deleting...' : `Delete ${deleteCourseTarget.code}`}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Approve Direct Bank Transfer Receipt Modal */}
+      {bankTransferModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/65 backdrop-blur-[1px]">
+          <div className="w-full max-w-2xl max-h-[92dvh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+            <div className="bg-emerald-700 text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Receipt className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-extrabold truncate">
+                    Approve Direct Bank Transfer Receipt
+                  </h3>
+                  <p className="text-[11px] text-emerald-100 truncate">
+                    Verify off-gateway OPay / Bank transfers, credit the student ledger, and unlock CBT access.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={btSubmitting}
+                onClick={() => setBankTransferModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/15 shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleApproveBankTransfer} className="p-4 space-y-3.5 overflow-y-auto flex-1 text-xs sm:text-sm">
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200">
+                Only approve transfers after confirming the exact Session ID / Transaction No. and settled amount in the receiving bank app (e.g., Kuda / OPay). Duplicate Transaction Numbers or Session IDs are automatically blocked.
+              </div>
+
+              {/* Step 1: Student Selection */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                  1. Find &amp; Select Student Account *
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={btStudentSearch}
+                    onChange={(e) => setBtStudentSearch(e.target.value)}
+                    placeholder="Filter students by name, username, reg code, email, or WhatsApp..."
+                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
+                  />
+                </div>
+                <select
+                  value={btStudentId}
+                  onChange={(e) => setBtStudentId(e.target.value)}
+                  required
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="">— Select Student Account —</option>
+                  {users
+                    .filter((u) => u.role === 'student')
+                    .filter((u) => {
+                      const q = btStudentSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        u.fullName.toLowerCase().includes(q) ||
+                        u.username.toLowerCase().includes(q) ||
+                        u.email.toLowerCase().includes(q) ||
+                        (u.registrationCode || '').toLowerCase().includes(q) ||
+                        (u.whatsappNumber || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .slice(0, 150)
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.fullName} (@{u.username}
+                        {u.registrationCode ? ` · ${u.registrationCode}` : ''}
+                        {u.whatsappNumber ? ` · ${u.whatsappNumber}` : ''}) — {u.email}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              {/* Step 2: Activation Target */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                    2. Activation Type *
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBtScope('package');
+                        const pkg = packages.find((p) => p.id === btPackageId) || packages[0];
+                        if (pkg) {
+                          setBtPackageId(pkg.id);
+                          setBtAmount(String(pkg.price));
+                        }
+                      }}
+                      className={`px-3 py-2 rounded-lg text-xs font-extrabold border ${
+                        btScope === 'package'
+                          ? 'bg-[#0a58ed] text-white border-[#0a58ed]'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      Registration Package
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBtScope('course');
+                        const crs = courses.find((c) => c.id === btCourseId) || courses[0];
+                        if (crs) {
+                          setBtCourseId(crs.id);
+                          setBtAmount(String(crs.registrationFee));
+                        }
+                      }}
+                      className={`px-3 py-2 rounded-lg text-xs font-extrabold border ${
+                        btScope === 'course'
+                          ? 'bg-[#0a58ed] text-white border-[#0a58ed]'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      Single Course
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  {btScope === 'package' ? (
+                    <>
+                      <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                        Registration Package *
+                      </label>
+                      <select
+                        value={btPackageId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setBtPackageId(id);
+                          const pkg = packages.find((p) => p.id === id);
+                          if (pkg) setBtAmount(String(pkg.price));
+                        }}
+                        required
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold"
+                      >
+                        <option value="">— Select Package —</option>
+                        {packages.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} — {formatCurrency(p.price, p.currency)} ({p.courseCount} courses)
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  ) : (
+                    <>
+                      <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                        CBT Course *
+                      </label>
+                      <select
+                        value={btCourseId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setBtCourseId(id);
+                          const crs = courses.find((c) => c.id === id);
+                          if (crs) setBtAmount(String(crs.registrationFee));
+                        }}
+                        required
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold"
+                      >
+                        <option value="">— Select Course —</option>
+                        {courses.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.code} — {c.title} ({formatCurrency(c.registrationFee, c.currency)})
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Step 3: Receipt Identifiers & Amount */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                    Transaction No. / Ref *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={btTransactionRef}
+                    onChange={(e) => setBtTransactionRef(e.target.value)}
+                    placeholder="e.g. 261209020100718501453069"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                    Session ID (NIBSS/Bank)
+                  </label>
+                  <input
+                    type="text"
+                    value={btSessionId}
+                    onChange={(e) => setBtSessionId(e.target.value)}
+                    placeholder="e.g. 100004261209214558180246311778"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                    Amount Paid (₦) *
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    step="0.01"
+                    required
+                    value={btAmount}
+                    onChange={(e) => setBtAmount(e.target.value)}
+                    placeholder="e.g. 2100"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-extrabold tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                    Sender Name &amp; Bank
+                  </label>
+                  <input
+                    type="text"
+                    value={btSenderDetails}
+                    onChange={(e) => setBtSenderDetails(e.target.value)}
+                    placeholder="e.g. JENNIFER NNABUCHI (OPay)"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                    Recipient Account
+                  </label>
+                  <input
+                    type="text"
+                    value={btRecipientDetails}
+                    onChange={(e) => setBtRecipientDetails(e.target.value)}
+                    placeholder="e.g. MOHAMMED ANDERU IDRIS (Kuda MFB)"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                    Transfer Date/Time
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={btPaidAt}
+                    onChange={(e) => setBtPaidAt(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                  Verification Note (optional)
+                </label>
+                <input
+                  type="text"
+                  value={btAdminNote}
+                  onChange={(e) => setBtAdminNote(e.target.value)}
+                  placeholder="Optional internal audit note (e.g., Confirmed WhatsApp OPay transfer receipt)"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={btSubmitting}
+                  onClick={() => setBankTransferModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={btSubmitting}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {btSubmitting
+                      ? 'Approving & Unlocking...'
+                      : 'Approve Transfer & Activate CBT Access'}
+                  </span>
                 </button>
               </div>
             </form>

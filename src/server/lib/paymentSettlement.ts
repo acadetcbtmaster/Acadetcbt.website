@@ -917,7 +917,12 @@ export async function buildPaymentReceiptById(
     amountPaid: Number(row.total_amount_charged || row.amount || TOTAL_STUDENT_PAYABLE_NAIRA),
     currency: row.currency || STANDARD_CURRENCY,
     paymentReference: row.payment_reference,
-    paymentGateway: row.gateway === 'paystack' ? 'Paystack' : row.gateway,
+    paymentGateway:
+      row.gateway === 'paystack'
+        ? 'Paystack'
+        : row.gateway === 'bank_transfer'
+          ? 'Direct Bank Transfer'
+          : row.gateway,
     paymentChannel: row.payment_channel,
     gatewayTransactionId: row.gateway_transaction_id,
     paymentDate: (row.paid_at || row.created_at).toISOString(),
@@ -2224,4 +2229,472 @@ export async function resolveAdminVerificationLog(params: {
       : outcome.message,
   };
 }
+
+export interface DirectBankTransferApprovalInput {
+  studentId: string;
+  scope: 'package' | 'course';
+  packageId?: string | null;
+  courseId?: string | null;
+  transactionReference: string;
+  sessionId?: string | null;
+  amountNaira: number;
+  senderDetails?: string | null;
+  recipientDetails?: string | null;
+  paidAt?: string | null;
+  adminNote?: string | null;
+  admin: { id: string; fullName: string; email: string };
+  ipAddress?: string | null;
+}
+
+export interface DirectBankTransferApprovalResult {
+  paymentId: string;
+  paymentReference: string;
+  scope: 'package' | 'course';
+  studentName: string;
+  targetLabel: string;
+  unlockedCourseCount: number;
+  receipt: PaymentReceiptData | null;
+  message: string;
+}
+
+export async function approveDirectBankTransferPayment(
+  params: DirectBankTransferApprovalInput
+): Promise<DirectBankTransferApprovalResult> {
+  const cleanTxNo = params.transactionReference.trim().replace(/\s+/g, '');
+  if (cleanTxNo.length < 4 || cleanTxNo.length > 120) {
+    throw new PaymentValidationError(
+      'Enter a valid bank transfer reference or Transaction No. (4 to 120 characters).',
+      400
+    );
+  }
+  if (!Number.isFinite(params.amountNaira) || params.amountNaira < 100 || params.amountNaira > 10_000_000) {
+    throw new PaymentValidationError(
+      'Transfer amount must be between ₦100 and ₦10,000,000.',
+      400
+    );
+  }
+
+  const normalizedUpper = cleanTxNo.toUpperCase();
+  const paymentReference = normalizedUpper.startsWith('TRF-')
+    ? normalizedUpper
+    : `TRF-${normalizedUpper}`;
+  const cleanSessionId = params.sessionId?.trim().replace(/\s+/g, '') || null;
+  const gatewayTransactionId = cleanSessionId || cleanTxNo;
+  const amountStr = Number(params.amountNaira.toFixed(2)).toFixed(2);
+
+  let paidAtDate = new Date();
+  if (params.paidAt && params.paidAt.trim()) {
+    const parsedDate = new Date(params.paidAt.trim());
+    if (Number.isNaN(parsedDate.getTime())) {
+      throw new PaymentValidationError('Invalid transfer date/time format.', 400);
+    }
+    paidAtDate = parsedDate;
+  }
+
+  const pool = getPool();
+  const client = await pool.connect();
+
+  let paymentId = '';
+  let studentName = '';
+  let targetLabel = '';
+  let unlockedCourseCount = 0;
+
+  try {
+    await client.query('BEGIN');
+    await acquireStudentAccessLock(client, params.studentId);
+
+    const studentRes = await client.query<{
+      id: string;
+      full_name: string;
+      email: string;
+      whatsapp_number: string | null;
+      role: string;
+    }>(
+      `SELECT id, full_name, email, whatsapp_number, role
+       FROM users
+       WHERE id = $1
+       LIMIT 1`,
+      [params.studentId]
+    );
+    const student = studentRes.rows[0];
+    if (!student || student.role !== 'student') {
+      throw new PaymentValidationError('Student account not found.', 404);
+    }
+    studentName = student.full_name;
+
+    // Prevent duplicate credit of the exact same bank transfer receipt / Session ID
+    const dupRes = await client.query<{ id: string; payment_reference: string }>(
+      `SELECT id, payment_reference
+       FROM payments
+       WHERE payment_status = 'successful'
+         AND (
+           LOWER(payment_reference) = LOWER($1)
+           OR LOWER(payment_reference) = LOWER($2)
+           OR ($3::text IS NOT NULL AND gateway_transaction_id = $3)
+           OR gateway_transaction_id = $2
+         )
+       LIMIT 1`,
+      [paymentReference, cleanTxNo, cleanSessionId]
+    );
+    if (dupRes.rows[0]) {
+      throw new PaymentValidationError(
+        `This bank transfer reference or Session ID has already been verified and credited (${dupRes.rows[0].payment_reference}).`,
+        409
+      );
+    }
+
+    const gatewayResponsePayload = {
+      method: 'direct_bank_transfer',
+      transactionNo: cleanTxNo,
+      sessionId: cleanSessionId,
+      senderDetails: params.senderDetails?.trim() || null,
+      recipientDetails: params.recipientDetails?.trim() || null,
+      approvedByAdminId: params.admin.id,
+      approvedByAdminName: params.admin.fullName,
+      adminNote: params.adminNote?.trim() || null,
+    };
+
+    if (params.scope === 'package') {
+      if (!params.packageId) {
+        throw new PaymentValidationError('Please select a registration package to activate.', 400);
+      }
+
+      const pkgRes = await client.query<{ id: string; name: string }>(
+        `SELECT id, name FROM registration_packages WHERE id = $1 LIMIT 1`,
+        [params.packageId]
+      );
+      const pkg = pkgRes.rows[0];
+      if (!pkg) {
+        throw new PaymentValidationError('Selected registration package not found.', 404);
+      }
+      targetLabel = pkg.name;
+
+      const existingPkgReg = await client.query<{ id: string }>(
+        `SELECT id
+         FROM student_package_registrations
+         WHERE student_id = $1 AND package_id = $2 AND status = 'active'
+         LIMIT 1`,
+        [student.id, pkg.id]
+      );
+      if (existingPkgReg.rows[0]) {
+        throw new PaymentValidationError(
+          `${student.full_name} already has an active registration for "${pkg.name}".`,
+          409
+        );
+      }
+
+      const payInsert = await client.query<{ id: string }>(
+        `INSERT INTO payments (
+           student_id,
+           package_id,
+           payment_scope,
+           payment_reference,
+           gateway,
+           whatsapp_number,
+           course_value,
+           total_amount_charged,
+           amount,
+           currency,
+           gateway_fee,
+           gateway_fee_source,
+           net_settlement_amount,
+           settlement_variance,
+           reconciliation_status,
+           fee_absorbed_by,
+           payment_channel,
+           payment_status,
+           gateway_transaction_id,
+           gateway_response,
+           paid_at
+         ) VALUES (
+           $1, $2, 'package', $3, 'bank_transfer', $4, $5, $5, $5, $6,
+           '0.00', 'bank_transfer', $5, '0.00', 'reconciled', 'Direct Bank Transfer',
+           'bank_transfer', 'successful', $7, $8::jsonb, $9
+         )
+         RETURNING id`,
+        [
+          student.id,
+          pkg.id,
+          paymentReference,
+          student.whatsapp_number,
+          amountStr,
+          STANDARD_CURRENCY,
+          gatewayTransactionId,
+          JSON.stringify(gatewayResponsePayload),
+          paidAtDate,
+        ]
+      );
+      paymentId = payInsert.rows[0].id;
+
+      const pkgRegInsert = await client.query<{ id: string }>(
+        `INSERT INTO student_package_registrations (
+           student_id,
+           package_id,
+           payment_id,
+           registration_source,
+           status,
+           whatsapp_number,
+           migrated_by_admin_id,
+           notes
+         ) VALUES ($1, $2, $3, 'package_payment', 'active', $4, $5, $6)
+         RETURNING id`,
+        [
+          student.id,
+          pkg.id,
+          paymentId,
+          student.whatsapp_number,
+          params.admin.id,
+          params.adminNote?.trim() ||
+            `Approved direct bank transfer (${cleanTxNo})${params.senderDetails ? ` from ${params.senderDetails.trim()}` : ''}`,
+        ]
+      );
+      const packageRegistrationId = pkgRegInsert.rows[0].id;
+
+      const pkgCoursesRes = await client.query<{ course_id: string }>(
+        `SELECT course_id FROM registration_package_courses WHERE package_id = $1`,
+        [pkg.id]
+      );
+      for (const pc of pkgCoursesRes.rows) {
+        const gRes = await client.query<{ id: string }>(
+          `INSERT INTO student_cbt_access_grants (
+             student_id,
+             course_id,
+             access_source,
+             package_id,
+             package_registration_id,
+             payment_id,
+             status,
+             granted_by_admin_id,
+             grant_note
+           ) VALUES ($1, $2, 'package_payment', $3, $4, $5, 'active', $6, $7)
+           ON CONFLICT DO NOTHING
+           RETURNING id`,
+          [
+            student.id,
+            pc.course_id,
+            pkg.id,
+            packageRegistrationId,
+            paymentId,
+            params.admin.id,
+            `Unlocked via approved bank transfer (${paymentReference})`,
+          ]
+        );
+        if (gRes.rows.length > 0) {
+          unlockedCourseCount += 1;
+        }
+      }
+    } else {
+      if (!params.courseId) {
+        throw new PaymentValidationError('Please select a CBT course to activate.', 400);
+      }
+
+      const courseRes = await client.query<{ id: string; code: string; title: string }>(
+        `SELECT id, code, title FROM courses WHERE id = $1 LIMIT 1`,
+        [params.courseId]
+      );
+      const course = courseRes.rows[0];
+      if (!course) {
+        throw new PaymentValidationError('Selected course not found.', 404);
+      }
+      targetLabel = `${course.code} — ${course.title}`;
+
+      const [existingCourseReg, existingActiveGrant] = await Promise.all([
+        client.query<{ id: string }>(
+          `SELECT id FROM course_registrations
+           WHERE student_id = $1 AND course_id = $2 AND registration_status = 'active'
+           LIMIT 1`,
+          [student.id, course.id]
+        ),
+        client.query<{ id: string }>(
+          `SELECT id FROM student_cbt_access_grants
+           WHERE student_id = $1 AND course_id = $2 AND status = 'active'
+           LIMIT 1`,
+          [student.id, course.id]
+        ),
+      ]);
+
+      if (existingCourseReg.rows[0] || existingActiveGrant.rows[0]) {
+        throw new PaymentValidationError(
+          `${student.full_name} already has active CBT access for ${course.code}.`,
+          409
+        );
+      }
+
+      const payInsert = await client.query<{ id: string }>(
+        `INSERT INTO payments (
+           student_id,
+           course_id,
+           payment_scope,
+           payment_reference,
+           gateway,
+           whatsapp_number,
+           course_value,
+           total_amount_charged,
+           amount,
+           currency,
+           gateway_fee,
+           gateway_fee_source,
+           net_settlement_amount,
+           settlement_variance,
+           reconciliation_status,
+           fee_absorbed_by,
+           payment_channel,
+           payment_status,
+           gateway_transaction_id,
+           gateway_response,
+           paid_at
+         ) VALUES (
+           $1, $2, 'course', $3, 'bank_transfer', $4, $5, $5, $5, $6,
+           '0.00', 'bank_transfer', $5, '0.00', 'reconciled', 'Direct Bank Transfer',
+           'bank_transfer', 'successful', $7, $8::jsonb, $9
+         )
+         RETURNING id`,
+        [
+          student.id,
+          course.id,
+          paymentReference,
+          student.whatsapp_number,
+          amountStr,
+          STANDARD_CURRENCY,
+          gatewayTransactionId,
+          JSON.stringify(gatewayResponsePayload),
+          paidAtDate,
+        ]
+      );
+      paymentId = payInsert.rows[0].id;
+
+      const regInsert = await client.query<{ id: string }>(
+        `INSERT INTO course_registrations (
+           student_id,
+           course_id,
+           payment_id,
+           whatsapp_number,
+           registration_status,
+           activation_source,
+           activated_by,
+           activated_at,
+           admin_note
+         ) VALUES ($1, $2, $3, $4, 'active', 'admin_manual', $5, NOW(), $6)
+         RETURNING id`,
+        [
+          student.id,
+          course.id,
+          paymentId,
+          student.whatsapp_number,
+          params.admin.id,
+          params.adminNote?.trim() ||
+            `Approved direct bank transfer (${cleanTxNo})${params.senderDetails ? ` from ${params.senderDetails.trim()}` : ''}`,
+        ]
+      );
+      const courseRegistrationId = regInsert.rows[0].id;
+
+      const grantRes = await client.query<{ id: string }>(
+        `INSERT INTO student_cbt_access_grants (
+           student_id,
+           course_id,
+           access_source,
+           payment_id,
+           legacy_registration_id,
+           status,
+           granted_by_admin_id,
+           grant_note
+         ) VALUES ($1, $2, 'manual_admin_grant', $3, $4, 'active', $5, $6)
+         ON CONFLICT DO NOTHING
+         RETURNING id`,
+        [
+          student.id,
+          course.id,
+          paymentId,
+          courseRegistrationId,
+          params.admin.id,
+          `Unlocked via approved bank transfer (${paymentReference})`,
+        ]
+      );
+      unlockedCourseCount = grantRes.rows.length;
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  try {
+    await recordPaymentVerificationLog({
+      studentId: params.studentId,
+      paymentId,
+      courseId: params.scope === 'course' ? params.courseId || null : null,
+      packageId: params.scope === 'package' ? params.packageId || null : null,
+      paymentReference,
+      verificationSource: 'admin_review',
+      verificationResult: 'successful',
+      paymentStatus: 'successful',
+      registrationStatus: 'active',
+      reason: `Direct bank transfer approved by ${params.admin.fullName}`,
+      resolvedBy: params.admin.id,
+      resolutionNote:
+        params.adminNote?.trim() ||
+        `Verified bank transfer receipt (${cleanTxNo})${params.senderDetails ? ` from ${params.senderDetails.trim()}` : ''}`,
+    });
+  } catch (logErr) {
+    console.warn('[Bank Transfer Log Warning]', logErr);
+  }
+
+  await writeAuditLog({
+    actorUserId: params.admin.id,
+    action: 'admin.payment.bank_transfer_approved',
+    entityType: 'payment',
+    entityId: paymentId,
+    metadata: {
+      studentId: params.studentId,
+      scope: params.scope,
+      packageId: params.packageId ?? null,
+      courseId: params.courseId ?? null,
+      paymentReference,
+      sessionId: cleanSessionId,
+      amountNaira: Number(amountStr),
+      senderDetails: params.senderDetails?.trim() || null,
+      recipientDetails: params.recipientDetails?.trim() || null,
+      unlockedCourseCount,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  try {
+    if (params.scope === 'package' && params.packageId) {
+      await generatePackagePaymentSuccessNotification({
+        studentId: params.studentId,
+        packageId: params.packageId,
+        paymentId,
+        paymentReference,
+        totalAmountChargedNaira: Number(amountStr),
+      });
+    } else if (params.scope === 'course' && params.courseId) {
+      await generatePaymentSuccessNotification({
+        studentId: params.studentId,
+        courseId: params.courseId,
+        paymentId,
+        paymentReference,
+        totalAmountChargedNaira: Number(amountStr),
+      });
+    }
+  } catch (notifyErr) {
+    console.warn('[Bank Transfer Notification Warning]', notifyErr);
+  }
+
+  const receipt = await buildPaymentReceiptById(paymentId);
+  return {
+    paymentId,
+    paymentReference,
+    scope: params.scope,
+    studentName,
+    targetLabel,
+    unlockedCourseCount,
+    receipt,
+    message: `Bank transfer of ₦${Number(amountStr).toLocaleString('en-NG')} verified (${paymentReference}). ${targetLabel} is now active for ${studentName}.`,
+  };
+}
+
 

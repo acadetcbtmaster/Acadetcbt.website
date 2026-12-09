@@ -318,11 +318,12 @@ async function verifyUpgrade() {
     settlementSrc.includes('verifyAndSettleStudentReference') &&
       settlementSrc.includes('buildPaymentReceiptById') &&
       settlementSrc.includes('resolveAdminVerificationLog') &&
+      settlementSrc.includes('approveDirectBankTransferPayment') &&
       settlementSrc.includes('duplicateTx') &&
       settlementSrc.includes('already been used for another course registration') &&
       settlementSrc.includes('awaiting_admin_review') &&
       settlementSrc.includes('unauthorized_or_mismatch'),
-    'paymentSettlement.ts must enforce ownership, duplicate tx rejection, recovery review, and receipt guards'
+    'paymentSettlement.ts must enforce ownership, duplicate tx rejection, recovery review, direct bank transfer approval, and receipt guards'
   );
   assert.ok(
     paymentsRouteSrc.includes("router.post('/verify'") &&
@@ -332,8 +333,9 @@ async function verifyUpgrade() {
   assert.ok(
     adminRoutesSrc.includes("router.get('/verification-logs'") &&
       adminRoutesSrc.includes("router.post('/verification-logs/:id/reverify'") &&
-      adminRoutesSrc.includes("router.post('/verification-logs/:id/resolve'"),
-    'admin.ts must expose verification-logs monitoring, live re-query, and controlled review endpoints'
+      adminRoutesSrc.includes("router.post('/verification-logs/:id/resolve'") &&
+      adminRoutesSrc.includes("router.post('/payments/approve-bank-transfer'"),
+    'admin.ts must expose verification-logs monitoring, live re-query, controlled review, and direct bank transfer approval endpoints'
   );
 
   const [copyBtnSrc, receiptModalSrc, verifyViewSrc, historyViewSrc, adminConsoleSrc] =
@@ -369,8 +371,9 @@ async function verifyUpgrade() {
   );
   assert.ok(
     adminConsoleSrc.includes('PAYMENT VERIFICATION LOGS') &&
-      adminConsoleSrc.includes('Confirm Verified Payment'),
-    'AdminConsole must include PAYMENT VERIFICATION LOGS and Paystack-backed activation controls'
+      adminConsoleSrc.includes('Confirm Verified Payment') &&
+      adminConsoleSrc.includes('Approve Bank Transfer Receipt'),
+    'AdminConsole must include PAYMENT VERIFICATION LOGS, Paystack-backed activation controls, and direct bank transfer approval modal'
   );
 
   console.log('[Upgrade Verification] Auditing official logo PNGs, favicons & Organization JSON-LD...');
@@ -772,6 +775,22 @@ async function verifyUpgrade() {
       }
     );
     assert.ok(verifResolveRes.status === 401 || verifResolveRes.status === 503);
+
+    const bankTransferApproveRes = await fetch(
+      `${baseUrl}/api/admin/payments/approve-bank-transfer`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          studentId: '11111111-1111-4111-8111-111111111111',
+          scope: 'package',
+          packageId: '11111111-1111-4111-8111-111111111112',
+          transactionReference: '261209020100718501453069',
+          amountNaira: 2100,
+        }),
+      }
+    );
+    assert.ok(bankTransferApproveRes.status === 401 || bankTransferApproveRes.status === 503);
 
     const qStatsRes = await fetch(`${baseUrl}/api/admin/questions/stats`);
     assert.ok(qStatsRes.status === 401 || qStatsRes.status === 503);
