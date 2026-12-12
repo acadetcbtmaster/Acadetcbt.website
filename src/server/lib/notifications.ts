@@ -1,12 +1,31 @@
 import { getPool } from '../../db/index.js';
+import {
+  dispatchPushForSingleNotification,
+  mapNotificationTypeToCategory,
+  type NotificationCategoryKey,
+  type NotificationPriority,
+} from './pushNotifications.js';
 
-export type NotificationType = 'admin_direct' | 'payment_success' | 'system';
+export type NotificationType =
+  | 'admin_direct'
+  | 'payment_success'
+  | 'system'
+  | 'announcement'
+  | 'urgent'
+  | 'tutorial_reminder'
+  | 'challenge_reminder'
+  | 'course_upload';
 
 export interface NotificationInsertInput {
   recipientUserId: string;
   senderUserId?: string | null;
   senderName?: string;
   notificationType: NotificationType;
+  category?: NotificationCategoryKey;
+  priority?: NotificationPriority;
+  alarmEnabled?: boolean;
+  activityStartsAt?: Date | null;
+  sendPush?: boolean;
   title: string;
   message: string;
   courseId?: string | null;
@@ -22,6 +41,9 @@ export interface CreatedNotificationRow {
   senderUserId: string | null;
   senderName: string;
   notificationType: NotificationType;
+  category: string;
+  priority: NotificationPriority;
+  alarmEnabled: boolean;
   title: string;
   message: string;
   courseId: string | null;
@@ -89,6 +111,10 @@ export async function createStudentNotification(
 ): Promise<CreatedNotificationRow | null> {
   const pool = getPool();
   const senderName = input.senderName?.trim() || 'Acadet CBT Administration';
+  const category =
+    input.category || mapNotificationTypeToCategory(input.notificationType);
+  const priority = input.priority || 'normal';
+  const alarmEnabled = Boolean(input.alarmEnabled);
 
   const result = await pool.query<CreatedNotificationRow>(
     `INSERT INTO notifications (
@@ -96,6 +122,10 @@ export async function createStudentNotification(
        sender_user_id,
        sender_name,
        notification_type,
+       category,
+       priority,
+       alarm_enabled,
+       activity_starts_at,
        title,
        message,
        course_id,
@@ -104,7 +134,7 @@ export async function createStudentNotification(
        action_url,
        idempotency_key
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
      RETURNING
        id,
@@ -112,6 +142,9 @@ export async function createStudentNotification(
        sender_user_id AS "senderUserId",
        sender_name AS "senderName",
        notification_type AS "notificationType",
+       category,
+       priority,
+       alarm_enabled AS "alarmEnabled",
        title,
        message,
        course_id AS "courseId",
@@ -125,6 +158,10 @@ export async function createStudentNotification(
       input.senderUserId ?? null,
       senderName,
       input.notificationType,
+      category,
+      priority,
+      alarmEnabled,
+      input.activityStartsAt ?? null,
       input.title.trim(),
       input.message.trim(),
       input.courseId ?? null,
@@ -135,7 +172,30 @@ export async function createStudentNotification(
     ]
   );
 
-  return result.rows[0] || null;
+  const created = result.rows[0] || null;
+  if (created && input.sendPush !== false) {
+    try {
+      await dispatchPushForSingleNotification({
+        notificationId: created.id,
+        userId: created.recipientUserId,
+        title: created.title,
+        body: created.message,
+        category,
+        priority,
+        alarmEnabled,
+        actionLabel: created.actionLabel,
+        actionUrl: created.actionUrl,
+        activityStartsAt: input.activityStartsAt ?? null,
+      });
+    } catch (pushErr) {
+      console.error(
+        '[PushDispatch] Non-fatal single notification push error:',
+        pushErr instanceof Error ? pushErr.message : pushErr
+      );
+    }
+  }
+
+  return created;
 }
 
 export async function generatePaymentSuccessNotification(params: {

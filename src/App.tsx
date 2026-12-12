@@ -22,8 +22,10 @@ import { PublicShell } from './components/public/PublicShell';
 import { api, ApiError, getClientAuthToken } from './lib/api';
 
 import { ExamHall } from './components/cbt/ExamHall';
+import { NotificationAlarmModal } from './components/cbt/NotificationAlarmModal';
 import { RewardChallengeExamHall } from './components/cbt/RewardChallengeExamHall';
 import { TopHeader } from './components/cbt/TopHeader';
+import { subscribeForegroundPushMessages } from './lib/pushNotifications';
 
 function isDynamicImportError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
@@ -168,6 +170,7 @@ import type {
   FounderProfileData,
   GradedExamQuestion,
   PaymentVerifyOutcome,
+  PendingAlarmItem,
   PublicCourseSummary,
   RewardChallengeAttemptPayload,
   RewardChallengeSummary,
@@ -239,11 +242,20 @@ export default function App() {
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [notifications, setNotifications] = useState<StudentNotificationItem[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [pendingAlarms, setPendingAlarms] = useState<PendingAlarmItem[]>([]);
   const [suspensionNotice, setSuspensionNotice] = useState<string | null>(null);
   const [activity, setActivity] = useState<ActivitySummary | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('home');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => {
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname === '/notifications') return 'notifications';
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'reward-challenge') return 'reward-challenge';
+      if (tabParam === 'notifications') return 'notifications';
+    }
+    return 'home';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -553,6 +565,81 @@ export default function App() {
     };
   }, [user, activeExam, activeRewardAttempt, activeTab, loadWorkspaceData]);
 
+  // Poll pending scheduled activity alarms and listen for foreground FCM / Service Worker push messages
+  const refreshPendingAlarms = useCallback(async (authenticatedUser: SafeUser | null) => {
+    if (!authenticatedUser) {
+      setPendingAlarms([]);
+      return;
+    }
+    try {
+      const res = await api.notifications.getPendingAlarms();
+      setPendingAlarms(res.alarmEnabled ? res.alarms : []);
+    } catch {
+      // Ignore transient network errors when polling alarms
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user || activeExam || activeRewardAttempt) return;
+
+    void refreshPendingAlarms(user);
+    const alarmInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void refreshPendingAlarms(user);
+    }, 20_000);
+
+    let unsubscribeForeground: (() => void) | null = null;
+    let active = true;
+    void subscribeForegroundPushMessages(() => {
+      if (!active) return;
+      void loadWorkspaceData(user, { background: true });
+      void refreshPendingAlarms(user);
+    }).then((unsub) => {
+      if (active) {
+        unsubscribeForeground = unsub;
+      } else {
+        unsub();
+      }
+    });
+
+    const handleServiceWorkerMessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | {
+            type?: string;
+            payload?: { actionUrl?: string | null; url?: string | null };
+          }
+        | undefined;
+      if (!msg?.type) return;
+
+      if (msg.type === 'ACADET_PUSH_RECEIVED') {
+        void loadWorkspaceData(user, { background: true });
+        void refreshPendingAlarms(user);
+      } else if (msg.type === 'ACADET_NOTIFICATION_OPEN') {
+        const dest = msg.payload?.actionUrl || msg.payload?.url || '/notifications';
+        if (dest === '#reward-challenge' || dest.includes('tab=reward-challenge')) {
+          setRewardHubInitialView('overview');
+          setActiveTab('reward-challenge');
+        } else {
+          setActiveTab('notifications');
+        }
+        void loadWorkspaceData(user, { background: true });
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
+    }
+
+    return () => {
+      active = false;
+      window.clearInterval(alarmInterval);
+      if (unsubscribeForeground) unsubscribeForeground();
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
+      }
+    };
+  }, [user, activeExam, activeRewardAttempt, loadWorkspaceData, refreshPendingAlarms]);
+
   useEffect(() => {
     if (!user || activeExam || activeRewardAttempt) return;
     if (
@@ -616,6 +703,7 @@ export default function App() {
     setAnnouncements([]);
     setNotifications([]);
     setUnreadNotifications(0);
+    setPendingAlarms([]);
     setActivity(null);
     setCourseRequiredModalCourse(null);
     setPendingRegisterCourseId(null);
@@ -1301,6 +1389,7 @@ export default function App() {
                     unreadCount={unreadNotifications}
                     onMarkRead={handleMarkNotificationRead}
                     onMarkAllRead={handleMarkAllNotificationsRead}
+                    onRefreshNotifications={() => loadWorkspaceData(user, { background: true })}
                     onStartCourseExam={handleStartCourseExamQuick}
                     onOpenRewardChallenge={() => {
                       setRewardHubInitialView('overview');
@@ -1487,6 +1576,29 @@ export default function App() {
             setPaymentVerifyError(null);
             setVerifyingRef(null);
           }}
+        />
+
+        <NotificationAlarmModal
+          alarm={pendingAlarms[0] ?? null}
+          onDismiss={async (notificationId) => {
+            await api.notifications.dismissAlarm(notificationId, true);
+            setPendingAlarms((prev) => prev.filter((a) => a.notificationId !== notificationId));
+            await loadWorkspaceData(user, { background: true });
+          }}
+          onSnooze={async (notificationId, minutes) => {
+            await api.notifications.snoozeAlarm(notificationId, minutes);
+            setPendingAlarms((prev) => prev.filter((a) => a.notificationId !== notificationId));
+          }}
+          onDisableAlarms={async (notificationId) => {
+            await api.notifications.updatePreferences({ alarmEnabled: false });
+            await api.notifications.dismissAlarm(notificationId, true);
+            setPendingAlarms([]);
+          }}
+          onOpenRewardChallenge={() => {
+            setRewardHubInitialView('overview');
+            setActiveTab('reward-challenge');
+          }}
+          onOpenNotificationsTab={() => setActiveTab('notifications')}
         />
       </div>
     );

@@ -1,6 +1,13 @@
 export type UserRole = 'student' | 'admin' | 'super_admin';
 export type AccountStatus = 'active' | 'suspended';
-export type NotificationType = 'admin_direct' | 'payment_success' | 'system';
+export type NotificationType =
+  | 'admin_direct'
+  | 'payment_success'
+  | 'system'
+  | 'urgent'
+  | 'tutorial_reminder'
+  | 'challenge_reminder'
+  | 'course_upload';
 export type DifficultyLevel = 'All Levels' | 'Easy' | 'Medium' | 'Hard';
 export type QuestionDifficulty = 'Easy' | 'Medium' | 'Hard';
 export type OptionLetter = 'A' | 'B' | 'C' | 'D';
@@ -788,6 +795,10 @@ export interface AdminPaymentRecord {
 export interface StudentNotificationItem {
   id: string;
   notificationType: NotificationType;
+  category?: NotificationCategoryKey | string;
+  priority?: NotificationPriority;
+  alarmEnabled?: boolean;
+  activityStartsAt?: string | null;
   title: string;
   message: string;
   senderName: string;
@@ -2036,3 +2047,153 @@ export interface StudentMergeResult {
   };
   message: string;
 }
+
+export type NotificationCategoryKey =
+  | 'announcements'
+  | 'urgent'
+  | 'tutorial_reminders'
+  | 'challenge_reminders'
+  | 'course_uploads'
+  | 'payment_confirmations';
+
+export type NotificationPriority = 'normal' | 'high' | 'urgent';
+
+export interface NotificationCategoryPreferences {
+  announcements: boolean;
+  urgent: boolean;
+  tutorial_reminders: boolean;
+  challenge_reminders: boolean;
+  course_uploads: boolean;
+  payment_confirmations: boolean;
+}
+
+export interface StudentNotificationPreferences {
+  userId: string;
+  pushEnabled: boolean;
+  alarmEnabled: boolean;
+  categories: NotificationCategoryPreferences;
+  timezone: string;
+  updatedAt: string;
+}
+
+export interface PushConfigSummary {
+  fcmServerConfigured: boolean;
+  vapidKeyConfigured: boolean;
+  pushReady: boolean;
+  vapidKey: string | null;
+  firebaseConfig: {
+    apiKey: string;
+    authDomain: string;
+    projectId: string;
+    storageBucket: string;
+    messagingSenderId: string;
+    appId: string;
+    measurementId?: string;
+  } | null;
+}
+
+export interface RegisteredPushDeviceItem {
+  id: string;
+  deviceLabel: string;
+  browserName: string | null;
+  platform: string | null;
+  isActive: boolean;
+  failureCount: number;
+  lastError: string | null;
+  lastSeenAt: string;
+  lastSuccessAt: string | null;
+  createdAt: string;
+}
+
+export interface PendingAlarmItem {
+  notificationId: string;
+  title: string;
+  message: string;
+  category: string;
+  priority: NotificationPriority;
+  actionLabel: string | null;
+  actionUrl: string | null;
+  activityStartsAt: string | null;
+  courseCode: string | null;
+  courseTitle: string | null;
+  senderName: string;
+  createdAt: string;
+}
+
+export interface AdminNotificationCenterOverview {
+  pushConfig: {
+    fcmServerConfigured: boolean;
+    vapidKeyConfigured: boolean;
+    pushReady: boolean;
+    missingEnvVars: string[];
+    projectId: string | null;
+  };
+  stats: {
+    activeDevices: number;
+    uniquePushUsers: number;
+    disabledDevices: number;
+    totalJobs: number;
+    pendingJobs: number;
+    sentJobs: number;
+    partialJobs: number;
+    failedJobs: number;
+    cancelledJobs: number;
+    totalPushSent: number;
+    totalPushFailed: number;
+    totalInAppSent: number;
+    totalNotifications: number;
+    readNotifications: number;
+    scheduledTutorials: number;
+  };
+}
+
+export interface AdminScheduledNotificationJob {
+  id: string;
+  sourceType: string;
+  sourceId: string | null;
+  reminderOffset: string;
+  category: NotificationCategoryKey | string;
+  priority: NotificationPriority;
+  alarmEnabled: boolean;
+  title: string;
+  message: string;
+  targetScope: 'all_students' | 'selected_students' | 'course_registered';
+  targetCourseId: string | null;
+  courseCode: string | null;
+  courseTitle: string | null;
+  timezone: string;
+  activityStartsAt: string | null;
+  scheduledFor: string;
+  status: 'pending' | 'processing' | 'sent' | 'partial' | 'failed' | 'cancelled';
+  retryCount: number;
+  maxRetries: number;
+  totalRecipients: number;
+  pushSentCount: number;
+  pushFailedCount: number;
+  inAppSentCount: number;
+  lastError: string | null;
+  processedAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminTutorialScheduleItem {
+  id: string;
+  title: string;
+  description: string;
+  courseId: string | null;
+  courseCode: string | null;
+  courseTitle: string | null;
+  meetingLink: string | null;
+  venue: string | null;
+  startsAt: string;
+  endsAt: string | null;
+  timezone: string;
+  targetScope: 'all_students' | 'course_registered';
+  status: 'scheduled' | 'cancelled' | 'completed';
+  scheduleVersion: number;
+  pendingReminders: number;
+  sentReminders: number;
+  createdAt: string;
+  updatedAt: string;
+}
+

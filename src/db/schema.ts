@@ -658,6 +658,12 @@ export const notifications = pgTable(
     senderUserId: uuid('sender_user_id').references(() => users.id, { onDelete: 'set null' }),
     senderName: text('sender_name').notNull().default('Acadet CBT Administration'),
     notificationType: text('notification_type').notNull().default('admin_direct'),
+    category: text('category').notNull().default('general'),
+    priority: text('priority').notNull().default('normal'),
+    scheduledNotificationId: uuid('scheduled_notification_id'),
+    alarmEnabled: boolean('alarm_enabled').notNull().default(false),
+    activityStartsAt: timestamp('activity_starts_at', { withTimezone: true }),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
     title: text('title').notNull(),
     message: text('message').notNull(),
     courseId: uuid('course_id').references(() => courses.id, { onDelete: 'set null' }),
@@ -675,8 +681,9 @@ export const notifications = pgTable(
       .where(sql`${table.idempotencyKey} IS NOT NULL`),
     check(
       'notifications_type_check',
-      sql`${table.notificationType} IN ('admin_direct', 'payment_success', 'system')`
+      sql`${table.notificationType} IN ('admin_direct', 'payment_success', 'system', 'announcement', 'urgent', 'tutorial_reminder', 'challenge_reminder', 'course_upload')`
     ),
+    check('notifications_priority_check', sql`${table.priority} IN ('normal', 'high', 'urgent')`),
   ]
 );
 
@@ -1579,5 +1586,221 @@ export const paymentReceipts = pgTable(
     check('payment_receipts_total_check', sql`${table.totalPaidNaira} >= 0`),
   ]
 );
+
+export interface NotificationCategoryPreferences {
+  announcements: boolean;
+  urgent: boolean;
+  tutorial_reminders: boolean;
+  challenge_reminders: boolean;
+  course_uploads: boolean;
+  payment_confirmations: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_CATEGORY_PREFERENCES: NotificationCategoryPreferences = {
+  announcements: true,
+  urgent: true,
+  tutorial_reminders: true,
+  challenge_reminders: true,
+  course_uploads: true,
+  payment_confirmations: true,
+};
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    fcmToken: text('fcm_token').notNull(),
+    deviceLabel: text('device_label').notNull().default('Web Browser'),
+    browserName: text('browser_name'),
+    platform: text('platform'),
+    userAgent: text('user_agent'),
+    isActive: boolean('is_active').notNull().default(true),
+    failureCount: integer('failure_count').notNull().default(0),
+    lastError: text('last_error'),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
+    lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('push_subscriptions_token_unique_idx').on(table.fcmToken),
+    index('push_subscriptions_user_active_idx').on(table.userId, table.isActive, table.lastSeenAt),
+    index('push_subscriptions_active_idx').on(table.isActive, table.updatedAt),
+  ]
+);
+
+export const notificationPreferences = pgTable('notification_preferences', {
+  userId: uuid('user_id')
+    .primaryKey()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  pushEnabled: boolean('push_enabled').notNull().default(true),
+  alarmEnabled: boolean('alarm_enabled').notNull().default(true),
+  categories: jsonb('categories')
+    .$type<NotificationCategoryPreferences>()
+    .notNull()
+    .default(DEFAULT_NOTIFICATION_CATEGORY_PREFERENCES),
+  timezone: text('timezone').notNull().default('Africa/Lagos'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const tutorialSchedules = pgTable(
+  'tutorial_schedules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    courseId: uuid('course_id').references(() => courses.id, { onDelete: 'set null' }),
+    meetingLink: text('meeting_link'),
+    venue: text('venue'),
+    startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true }),
+    timezone: text('timezone').notNull().default('Africa/Lagos'),
+    targetScope: text('target_scope').notNull().default('course_registered'),
+    status: text('status').notNull().default('scheduled'),
+    scheduleVersion: integer('schedule_version').notNull().default(1),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('tutorial_schedules_starts_status_idx').on(table.status, table.startsAt),
+    index('tutorial_schedules_course_idx').on(table.courseId, table.startsAt),
+    check(
+      'tutorial_schedules_scope_check',
+      sql`${table.targetScope} IN ('all_students', 'course_registered')`
+    ),
+    check(
+      'tutorial_schedules_status_check',
+      sql`${table.status} IN ('scheduled', 'cancelled', 'completed')`
+    ),
+  ]
+);
+
+export const scheduledNotifications = pgTable(
+  'scheduled_notifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    sourceType: text('source_type').notNull(),
+    sourceId: uuid('source_id'),
+    scheduleVersion: integer('schedule_version').notNull().default(1),
+    reminderOffset: text('reminder_offset').notNull().default('immediate'),
+    category: text('category').notNull().default('announcements'),
+    priority: text('priority').notNull().default('normal'),
+    alarmEnabled: boolean('alarm_enabled').notNull().default(false),
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    actionLabel: text('action_label'),
+    actionUrl: text('action_url'),
+    targetScope: text('target_scope').notNull().default('all_students'),
+    targetCourseId: uuid('target_course_id').references(() => courses.id, { onDelete: 'set null' }),
+    targetUserIds: jsonb('target_user_ids').$type<string[]>().notNull().default([]),
+    timezone: text('timezone').notNull().default('Africa/Lagos'),
+    activityStartsAt: timestamp('activity_starts_at', { withTimezone: true }),
+    scheduledFor: timestamp('scheduled_for', { withTimezone: true }).notNull(),
+    status: text('status').notNull().default('pending'),
+    retryCount: integer('retry_count').notNull().default(0),
+    maxRetries: integer('max_retries').notNull().default(3),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    lockedBy: text('locked_by'),
+    idempotencyKey: text('idempotency_key'),
+    totalRecipients: integer('total_recipients').notNull().default(0),
+    pushSentCount: integer('push_sent_count').notNull().default(0),
+    pushFailedCount: integer('push_failed_count').notNull().default(0),
+    inAppSentCount: integer('in_app_sent_count').notNull().default(0),
+    lastError: text('last_error'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('scheduled_notifications_idempotency_unique_idx')
+      .on(table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    index('scheduled_notifications_due_idx').on(
+      table.status,
+      table.scheduledFor,
+      table.nextRetryAt
+    ),
+    index('scheduled_notifications_source_idx').on(table.sourceType, table.sourceId, table.status),
+    index('scheduled_notifications_created_idx').on(table.createdAt),
+    check(
+      'scheduled_notifications_source_type_check',
+      sql`${table.sourceType} IN ('admin_broadcast', 'tutorial_schedule', 'reward_challenge', 'course_upload', 'payment_confirmation')`
+    ),
+    check(
+      'scheduled_notifications_offset_check',
+      sql`${table.reminderOffset} IN ('immediate', 'scheduled', '10_min_before', '5_min_before', 'start_time')`
+    ),
+    check(
+      'scheduled_notifications_priority_check',
+      sql`${table.priority} IN ('normal', 'high', 'urgent')`
+    ),
+    check(
+      'scheduled_notifications_scope_check',
+      sql`${table.targetScope} IN ('all_students', 'selected_students', 'course_registered')`
+    ),
+    check(
+      'scheduled_notifications_status_check',
+      sql`${table.status} IN ('pending', 'processing', 'sent', 'partial', 'failed', 'cancelled')`
+    ),
+  ]
+);
+
+export const notificationRecipients = pgTable(
+  'notification_recipients',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    scheduledNotificationId: uuid('scheduled_notification_id').references(
+      () => scheduledNotifications.id,
+      { onDelete: 'cascade' }
+    ),
+    notificationId: uuid('notification_id').references(() => notifications.id, {
+      onDelete: 'cascade',
+    }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    inAppStatus: text('in_app_status').notNull().default('delivered'),
+    pushStatus: text('push_status').notNull().default('pending'),
+    tokenCount: integer('token_count').notNull().default(0),
+    deliveredTokens: integer('delivered_tokens').notNull().default(0),
+    failedTokens: integer('failed_tokens').notNull().default(0),
+    lastError: text('last_error'),
+    alarmDismissedAt: timestamp('alarm_dismissed_at', { withTimezone: true }),
+    alarmSnoozedUntil: timestamp('alarm_snoozed_until', { withTimezone: true }),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('notification_recipients_sched_user_unique_idx')
+      .on(table.scheduledNotificationId, table.userId)
+      .where(sql`${table.scheduledNotificationId} IS NOT NULL`),
+    uniqueIndex('notification_recipients_notif_user_unique_idx')
+      .on(table.notificationId, table.userId)
+      .where(sql`${table.notificationId} IS NOT NULL`),
+    index('notification_recipients_user_idx').on(table.userId, table.createdAt),
+    index('notification_recipients_sched_status_idx').on(
+      table.scheduledNotificationId,
+      table.pushStatus
+    ),
+    check(
+      'notification_recipients_in_app_check',
+      sql`${table.inAppStatus} IN ('pending', 'delivered', 'skipped', 'failed')`
+    ),
+    check(
+      'notification_recipients_push_check',
+      sql`${table.pushStatus} IN ('pending', 'sent', 'failed', 'no_token', 'disabled_by_user')`
+    ),
+  ]
+);
+
 
 

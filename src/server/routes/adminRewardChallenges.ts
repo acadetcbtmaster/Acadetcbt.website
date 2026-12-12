@@ -18,6 +18,7 @@ import {
   resetChallengeResultsForRetest,
   syncChallengeAutomations,
 } from '../lib/rewardChallenge.js';
+import { syncRewardChallengeReminders } from '../lib/pushNotifications.js';
 import { handleApiError, requireAuth, requireRole } from '../middleware/auth.js';
 
 const router = Router();
@@ -507,6 +508,8 @@ router.patch('/:id/settings', async (req, res) => {
       ipAddress: req.ip,
     });
 
+    await syncRewardChallengeReminders(req.params.id).catch(() => {});
+
     const updated = await buildChallengeSummaryForUser({
       challengeId: req.params.id,
       userId: req.user!.id,
@@ -587,6 +590,8 @@ router.post('/:id/activate', async (req, res) => {
       actionLabel: 'Open Reward Challenge',
     });
 
+    await syncRewardChallengeReminders(req.params.id).catch(() => {});
+
     const updated = await buildChallengeSummaryForUser({
       challengeId: req.params.id,
       userId: req.user!.id,
@@ -617,6 +622,8 @@ router.post('/:id/deactivate', async (req, res) => {
       entityId: req.params.id,
       ipAddress: req.ip,
     });
+
+    await syncRewardChallengeReminders(req.params.id).catch(() => {});
 
     const updated = await buildChallengeSummaryForUser({
       challengeId: req.params.id,

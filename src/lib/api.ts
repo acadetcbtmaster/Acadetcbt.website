@@ -8,6 +8,7 @@ import type {
   AdminCourseItem,
   AdminEmailStatusOverview,
   AdminMaterialSalesReport,
+  AdminNotificationCenterOverview,
   AdminNotificationRecord,
   AdminOverview,
   AdminPaymentRecord,
@@ -15,7 +16,9 @@ import type {
   AdminQuestionItem,
   AdminRegistrationItem,
   AdminRegistrationReportsResponse,
+  AdminScheduledNotificationJob,
   AdminStudentProfile,
+  AdminTutorialScheduleItem,
   AiSettingsSummary,
   AnnouncementItem,
   CourseCatalogueItem,
@@ -37,6 +40,8 @@ import type {
   MigrationGrantResponse,
   MigrationMatchMode,
   MigrationPreviewResponse,
+  NotificationCategoryKey,
+  NotificationPriority,
   NotificationType,
   OptionLetter,
   PackageDeletePreview,
@@ -51,14 +56,17 @@ import type {
   PaymentStatus,
   PaymentVerificationResult,
   PaymentVerifyOutcome,
+  PendingAlarmItem,
   PublicReceiptVerificationResponse,
   PublicSiteDataResponse,
   PublicationStatus,
+  PushConfigSummary,
   QuestionDifficulty,
   QuestionImageItem,
   QuestionPublicationStatus,
   QuestionStatsResponse,
   RegisteredCourseItem,
+  RegisteredPushDeviceItem,
   RegistrationPackageAdminItem,
   ResultsOverview,
   RewardChallengeAdminOverview,
@@ -83,6 +91,7 @@ import type {
   StudentMigrationEditDetail,
   StudentMigrationLogItem,
   StudentNotificationItem,
+  StudentNotificationPreferences,
   StudentPaymentRecord,
   StudentRegistrationPackageItem,
   StudentRegistrationsResponse,
@@ -542,6 +551,73 @@ export const api = {
       request<{ ok: boolean; markedCount: number }>('/api/notifications/read-all', {
         method: 'POST',
       }),
+    getPushConfig: () => request<PushConfigSummary>('/api/notifications/push-config'),
+    getPreferences: () =>
+      request<{ preferences: StudentNotificationPreferences }>('/api/notifications/preferences'),
+    updatePreferences: (payload: {
+      pushEnabled?: boolean;
+      alarmEnabled?: boolean;
+      timezone?: string;
+      categories?: Partial<StudentNotificationPreferences['categories']>;
+    }) =>
+      request<{ preferences: StudentNotificationPreferences; message: string }>(
+        '/api/notifications/preferences',
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      ),
+    listDevices: () =>
+      request<{ devices: RegisteredPushDeviceItem[] }>('/api/notifications/devices'),
+    registerDevice: (payload: {
+      token: string;
+      deviceLabel?: string;
+      browserName?: string | null;
+      platform?: string | null;
+    }) =>
+      request<{ device: RegisteredPushDeviceItem; message: string }>(
+        '/api/notifications/devices/register',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      ),
+    removeDevice: (id: string) =>
+      request<{ ok: boolean; message: string }>(
+        `/api/notifications/devices/${encodeURIComponent(id)}`,
+        { method: 'DELETE' }
+      ),
+    sendTest: () =>
+      request<{
+        notificationId: string;
+        configured: boolean;
+        pushSent: number;
+        pushFailed: number;
+        tokenCount: number;
+        status: string;
+        error?: string;
+        message: string;
+      }>('/api/notifications/test', { method: 'POST' }),
+    getPendingAlarms: () =>
+      request<{ alarmEnabled: boolean; alarms: PendingAlarmItem[] }>(
+        '/api/notifications/pending-alarms'
+      ),
+    dismissAlarm: (notificationId: string, markRead = true) =>
+      request<{ ok: boolean; notificationId: string }>(
+        `/api/notifications/${encodeURIComponent(notificationId)}/alarm-dismiss`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ markRead }),
+        }
+      ),
+    snoozeAlarm: (notificationId: string, minutes = 5) =>
+      request<{ ok: boolean; notificationId: string; snoozedUntil: string }>(
+        `/api/notifications/${encodeURIComponent(notificationId)}/alarm-snooze`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ minutes }),
+        }
+      ),
   },
 
   rewardChallenges: {
@@ -1346,6 +1422,110 @@ export const api = {
       return request<{ notifications: AdminNotificationRecord[] }>(
         `/api/admin/notifications${qs ? `?${qs}` : ''}`
       );
+    },
+
+    notificationCenter: {
+      getOverview: () =>
+        request<AdminNotificationCenterOverview>('/api/admin/notifications-center/overview'),
+      sendOrSchedule: (payload: {
+        title: string;
+        message: string;
+        category: NotificationCategoryKey;
+        priority: NotificationPriority;
+        alarmEnabled: boolean;
+        targetScope: 'all_students' | 'selected_students' | 'course_registered';
+        targetCourseId?: string | null;
+        targetUserIds?: string[];
+        scheduledFor?: string | null;
+        timezone?: string;
+        actionLabel?: string | null;
+        actionUrl?: string | null;
+      }) =>
+        request<{
+          jobId: string;
+          scheduled: boolean;
+          status: string;
+          totalRecipients: number;
+          inAppSentCount: number;
+          pushSentCount: number;
+          pushFailedCount: number;
+          message: string;
+        }>('/api/admin/notifications-center/send', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      listJobs: (status?: string) => {
+        const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+        return request<{ jobs: AdminScheduledNotificationJob[] }>(
+          `/api/admin/notifications-center/jobs${qs}`
+        );
+      },
+      cancelJob: (jobId: string) =>
+        request<{ ok: boolean; message: string }>(
+          `/api/admin/notifications-center/jobs/${encodeURIComponent(jobId)}/cancel`,
+          { method: 'POST' }
+        ),
+      retryJob: (jobId: string) =>
+        request<{ ok: boolean; message: string }>(
+          `/api/admin/notifications-center/jobs/${encodeURIComponent(jobId)}/retry`,
+          { method: 'POST' }
+        ),
+      syncChallengeReminders: () =>
+        request<{ ok: boolean; message: string }>(
+          '/api/admin/notifications-center/sync-challenges',
+          { method: 'POST' }
+        ),
+      listTutorials: () =>
+        request<{ tutorials: AdminTutorialScheduleItem[] }>(
+          '/api/admin/notifications-center/tutorials'
+        ),
+      createTutorial: (payload: {
+        title: string;
+        description?: string;
+        courseId?: string | null;
+        meetingLink?: string | null;
+        venue?: string | null;
+        startsAt: string;
+        endsAt?: string | null;
+        timezone?: string;
+        targetScope: 'all_students' | 'course_registered';
+      }) =>
+        request<{ id: string; message: string }>('/api/admin/notifications-center/tutorials', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+      updateTutorial: (
+        id: string,
+        payload: {
+          title?: string;
+          description?: string;
+          courseId?: string | null;
+          meetingLink?: string | null;
+          venue?: string | null;
+          startsAt?: string;
+          endsAt?: string | null;
+          timezone?: string;
+          targetScope?: 'all_students' | 'course_registered';
+          status?: 'scheduled' | 'cancelled' | 'completed';
+        }
+      ) =>
+        request<{ ok: boolean; message: string }>(
+          `/api/admin/notifications-center/tutorials/${encodeURIComponent(id)}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          }
+        ),
+      cancelTutorial: (id: string) =>
+        request<{ ok: boolean; message: string }>(
+          `/api/admin/notifications-center/tutorials/${encodeURIComponent(id)}/cancel`,
+          { method: 'POST' }
+        ),
+      deleteTutorial: (id: string) =>
+        request<{ ok: boolean; message: string }>(
+          `/api/admin/notifications-center/tutorials/${encodeURIComponent(id)}`,
+          { method: 'DELETE' }
+        ),
     },
 
     listResults: () =>

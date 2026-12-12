@@ -53,6 +53,56 @@ services:
         value: noreply@acadetcbt.website
       - key: APP_BASE_URL
         value: https://acadetcbt.website
+      - key: TZ
+        value: Africa/Lagos
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: FIREBASE_VAPID_KEY
+        sync: false
+      - key: FIREBASE_WEB_API_KEY
+        sync: false
+      - key: FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: FIREBASE_APP_ID
+        sync: false
+
+  - type: worker
+    name: acadet-cbt-worker
+    runtime: node
+    plan: starter
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm run start:worker
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: TZ
+        value: Africa/Lagos
+      - key: NOTIFICATION_WORKER_POLL_MS
+        value: "10000"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: acadet-cbt-db
+          property: connectionString
+      - key: APP_URL
+        value: https://acadetcbt.website
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: FIREBASE_VAPID_KEY
+        sync: false
 
 databases:
   - name: acadet-cbt-db

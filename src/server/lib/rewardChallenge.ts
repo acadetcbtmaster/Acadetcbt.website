@@ -11,6 +11,7 @@ import {
   getConfiguredGeminiCredentials,
 } from './aiSettings.js';
 import { createStudentNotification } from './notifications.js';
+import { syncRewardChallengeReminders } from './pushNotifications.js';
 
 export type OptionLetter = 'A' | 'B' | 'C' | 'D';
 export type RewardChallengeDisplayStatus =
@@ -724,7 +725,10 @@ export async function dispatchChallengeNotification(params: {
     recipientUserId: params.studentId,
     senderUserId: null,
     senderName: 'Acadet Reward CBT Challenge',
-    notificationType: 'system',
+    notificationType: 'challenge_reminder',
+    category: 'challenge_reminders',
+    priority: params.eventType === 'exam_starting' ? 'urgent' : 'high',
+    alarmEnabled: params.eventType === 'exam_starting',
     title: params.title,
     message: params.message,
     actionLabel: params.actionLabel ?? 'Open Reward Challenge',
@@ -1307,6 +1311,9 @@ export async function finalizeAndAnnounceChallengeWinner(params: {
 export async function syncChallengeAutomations(challengeId?: string): Promise<void> {
   const pool = getPool();
   const now = new Date();
+  await syncRewardChallengeReminders(challengeId).catch((err) => {
+    console.error('[RewardChallenge] Non-fatal reminder sync error:', err instanceof Error ? err.message : err);
+  });
 
   const challengesRes = await pool.query<ChallengeRowJoined>(
     `SELECT

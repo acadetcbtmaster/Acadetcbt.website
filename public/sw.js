@@ -1,5 +1,5 @@
-// Service Worker for Acadet CBT MASTER Mobile Suite PWA
-const CACHE_NAME = 'acadet-cbt-suite-v2.0';
+// Service Worker for Acadet CBT MASTER Mobile Suite PWA & Web Push
+const CACHE_NAME = 'acadet-cbt-suite-v2.1';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/favicon.ico',
@@ -103,3 +103,120 @@ self.addEventListener('fetch', (event) => {
     })
   );
 });
+
+function parsePushPayload(event) {
+  let raw = {};
+  try {
+    raw = event.data ? event.data.json() : {};
+  } catch {
+    const text = event.data ? event.data.text() : '';
+    raw = { notification: { title: 'Acadet CBT Notification', body: text } };
+  }
+  const notif = raw.notification || {};
+  const data = raw.data || {};
+  const title = notif.title || data.title || 'Acadet CBT';
+  const body = notif.body || data.body || 'You have a new update from Acadet CBT.';
+  const alarmEnabled = data.alarmEnabled === 'true' || data.alarmEnabled === true;
+  const priority = data.priority || 'normal';
+  const requireInteraction = alarmEnabled || priority === 'urgent';
+
+  return {
+    title,
+    data,
+    options: {
+      body,
+      icon: notif.icon || '/favicon-192x192.png',
+      badge: '/favicon-96x96.png',
+      tag: data.notificationId ? `acadet-${data.notificationId}` : `acadet-${data.category || 'general'}`,
+      renotify: true,
+      requireInteraction,
+      vibrate: requireInteraction ? [250, 120, 250, 120, 400] : [180, 80, 180],
+      data: {
+        ...data,
+        url: data.actionUrl || '/notifications',
+      },
+      actions: [
+        { action: 'open', title: data.actionLabel || 'Open' },
+        { action: 'dismiss', title: 'Dismiss' },
+      ],
+    },
+  };
+}
+
+// Background Web Push Event (FCM / Web Push API)
+self.addEventListener('push', (event) => {
+  const parsed = parsePushPayload(event);
+
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(parsed.title, parsed.options),
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+        for (const client of clients) {
+          client.postMessage({
+            type: 'ACADET_PUSH_RECEIVED',
+            payload: {
+              title: parsed.title,
+              body: parsed.options.body,
+              data: parsed.data,
+            },
+          });
+        }
+      }),
+    ])
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  const notif = event.notification;
+  const data = (notif && notif.data) || {};
+  notif.close();
+
+  if (event.action === 'dismiss') {
+    return;
+  }
+
+  let targetUrl = '/notifications';
+  if (typeof data.url === 'string' && data.url.trim()) {
+    const candidate = data.url.trim();
+    if (candidate === '#reward-challenge') {
+      targetUrl = '/?tab=reward-challenge';
+    } else if (
+      (candidate.startsWith('/') && !candidate.startsWith('//')) ||
+      candidate.startsWith('http://') ||
+      candidate.startsWith('https://')
+    ) {
+      targetUrl = candidate;
+    }
+  }
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      const targetIsExternal =
+        targetUrl.startsWith('http://') || targetUrl.startsWith('https://');
+      const targetOrigin = targetIsExternal ? new URL(targetUrl).origin : self.location.origin;
+
+      if (!targetIsExternal || targetOrigin === self.location.origin) {
+        for (const client of windowClients) {
+          if ('focus' in client) {
+            client.focus();
+            client.postMessage({
+              type: 'ACADET_NOTIFICATION_OPEN',
+              payload: {
+                url: targetUrl,
+                notificationId: data.notificationId || null,
+                actionUrl: data.actionUrl || null,
+              },
+            });
+            return;
+          }
+        }
+      }
+
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
+});
+

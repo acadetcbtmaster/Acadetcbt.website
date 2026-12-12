@@ -96,6 +96,7 @@ import {
 } from './AcadetLogo';
 import { AdminCourseRegistrationPanel } from './AdminCourseRegistrationPanel';
 import { AdminEmailStatusPanel } from './AdminEmailStatusPanel';
+import { AdminNotificationManager } from './AdminNotificationManager';
 import { AdminRewardChallengePanel } from './AdminRewardChallengePanel';
 import { AiQuestionGeneratorPanel } from './AiQuestionGeneratorPanel';
 import { AiSettingsPanel } from './AiSettingsPanel';
@@ -6193,6 +6194,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         {/* ADMIN NOTIFICATIONS MANAGEMENT */}
         {section === 'notifications' && (
           <div className="space-y-4">
+            <AdminNotificationManager
+              courses={courses}
+              users={users}
+              onDataUpdated={() => loadNotificationsFiltered()}
+            />
+
             <div className="rounded-xl bg-[#eff5ff] dark:bg-slate-800/70 border border-[#d6e4fa] dark:border-slate-700 p-3.5 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -6217,6 +6224,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 >
                   <option value="">All Types</option>
                   <option value="admin_direct">Admin Direct</option>
+                  <option value="urgent">Urgent Alert</option>
+                  <option value="tutorial_reminder">Tutorial Reminder</option>
+                  <option value="challenge_reminder">Challenge Reminder</option>
+                  <option value="course_upload">Course Upload</option>
                   <option value="payment_success">Payment Confirmation (Auto)</option>
                   <option value="system">System</option>
                 </select>

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { checkDatabaseHealth } from '../../db/index.js';
 import { isEmailConfigured } from '../lib/email.js';
+import { getPublicPushConfig } from '../lib/fcm.js';
 import { isObjectStorageConfigured } from '../lib/objectStorage.js';
 import { isPaystackConfigured } from '../lib/paystack.js';
 
@@ -11,6 +12,7 @@ router.get('/', async (_req, res) => {
   const objectStorageConfigured = isObjectStorageConfigured();
   const paystackConfigured = isPaystackConfigured();
   const emailConfigured = isEmailConfigured();
+  const pushCfg = getPublicPushConfig();
   const status = dbHealth.configured && !dbHealth.connected ? 'degraded' : 'ok';
 
   res.status(200).json({
@@ -27,6 +29,11 @@ router.get('/', async (_req, res) => {
     email: {
       configured: emailConfigured,
       provider: 'resend',
+    },
+    fcm: {
+      configured: pushCfg.fcmServerConfigured,
+      vapidConfigured: pushCfg.vapidKeyConfigured,
+      pushReady: pushCfg.pushReady,
     },
   });
 });

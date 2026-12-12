@@ -17,6 +17,7 @@ import {
 } from './src/server/lib/branding.js';
 import { validateEmailStartup } from './src/server/lib/email.js';
 import adminRoutes from './src/server/routes/admin.js';
+import adminNotificationRoutes from './src/server/routes/adminNotifications.js';
 import adminPackagesRoutes from './src/server/routes/adminPackages.js';
 import adminRewardChallengeRoutes from './src/server/routes/adminRewardChallenges.js';
 import authRoutes from './src/server/routes/auth.js';
@@ -117,6 +118,7 @@ export async function createApp(options?: { skipVite?: boolean }) {
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/reward-challenges', rewardChallengeRoutes);
   app.use('/api/admin/reward-challenges', adminRewardChallengeRoutes);
+  app.use('/api/admin/notifications-center', adminNotificationRoutes);
   app.use('/api/admin', adminPackagesRoutes);
   app.use('/api/admin', adminRoutes);
 
