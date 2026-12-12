@@ -339,6 +339,7 @@ export const APP_PRIVATE_PATHS = [
   '/payments',
   '/notifications',
   '/materials',
+  '/receipt/verify',
   '/admin',
 ] as const;
 
@@ -707,7 +708,9 @@ export function getSeoMetaForPath(
               ? 'Reset Password'
               : norm === '/verify-email'
                 ? 'Verify Email Address'
-                : branding.tagline;
+                : norm === '/receipt/verify'
+                  ? 'Verify Official Payment Receipt'
+                  : branding.tagline;
     return {
       title: `${pageLabel} | ${siteName}`,
       description: branding.seoDescription,

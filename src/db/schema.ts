@@ -1538,3 +1538,46 @@ export const studentMigrationLogs = pgTable(
   ]
 );
 
+export const paymentReceipts = pgTable(
+  'payment_receipts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    paymentId: uuid('payment_id')
+      .notNull()
+      .unique()
+      .references(() => payments.id, { onDelete: 'cascade' }),
+    studentId: uuid('student_id').references(() => users.id, { onDelete: 'set null' }),
+    receiptNumber: text('receipt_number').notNull().unique(),
+    transactionReference: text('transaction_reference').notNull(),
+    verificationToken: text('verification_token').notNull().unique(),
+    studentNameSnapshot: text('student_name_snapshot').notNull(),
+    studentEmailSnapshot: text('student_email_snapshot').notNull().default(''),
+    studentPhoneSnapshot: text('student_phone_snapshot'),
+    paymentScope: text('payment_scope').notNull().default('course'),
+    paymentDescription: text('payment_description').notNull(),
+    amountNaira: numeric('amount_naira', { precision: 12, scale: 2 }).notNull(),
+    chargesNaira: numeric('charges_naira', { precision: 12, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    totalPaidNaira: numeric('total_paid_naira', { precision: 12, scale: 2 }).notNull(),
+    currency: text('currency').notNull().default('NGN'),
+    paymentGateway: text('payment_gateway').notNull(),
+    paymentChannel: text('payment_channel'),
+    gatewayTransactionId: text('gateway_transaction_id'),
+    paymentStatus: text('payment_status').notNull().default('SUCCESSFUL'),
+    paidAt: timestamp('paid_at', { withTimezone: true }).notNull(),
+    issuedAt: timestamp('issued_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('payment_receipts_student_issued_idx').on(table.studentId, table.issuedAt),
+    index('payment_receipts_tx_ref_idx').on(table.transactionReference),
+    check('payment_receipts_scope_check', sql`${table.paymentScope} IN ('course', 'package')`),
+    check('payment_receipts_status_check', sql`${table.paymentStatus} = 'SUCCESSFUL'`),
+    check('payment_receipts_amount_check', sql`${table.amountNaira} >= 0`),
+    check('payment_receipts_charges_check', sql`${table.chargesNaira} >= 0`),
+    check('payment_receipts_total_check', sql`${table.totalPaidNaira} >= 0`),
+  ]
+);
+
+

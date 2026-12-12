@@ -420,9 +420,15 @@ export interface PaymentInitializeResponse {
 }
 
 export interface PaymentReceiptData {
+  receiptId?: string;
+  receiptNumber?: string;
+  transactionReference?: string;
+  verificationUrl?: string;
+  qrCodeDataUrl?: string;
   paymentId: string;
   studentName: string;
   studentEmail: string;
+  phoneNumber?: string | null;
   whatsappNumber: string | null;
   courseId: string;
   courseTitle: string;
@@ -430,7 +436,11 @@ export interface PaymentReceiptData {
   packageId?: string | null;
   packageName?: string | null;
   paymentScope?: 'course' | 'package';
+  description?: string;
   courseValue: number;
+  amount?: number;
+  charges?: number;
+  totalPaid?: number;
   amountPaid: number;
   currency: string;
   paymentReference: string;
@@ -438,9 +448,38 @@ export interface PaymentReceiptData {
   paymentChannel: string | null;
   gatewayTransactionId: string | null;
   paymentDate: string;
+  issuedAt?: string;
   paymentStatus: 'SUCCESSFUL';
   registrationStatus: 'ACTIVE';
   whatsappGroupLink?: string | null;
+  issuedBy?: string;
+  website?: string;
+  supportPhone?: string;
+}
+
+export interface PublicReceiptVerificationResponse {
+  valid: boolean;
+  status: 'verified' | 'not_found' | 'invalid_token';
+  qrVerified: boolean;
+  message: string;
+  receipt: {
+    receiptNumber: string;
+    transactionReference: string;
+    paymentDescription: string;
+    maskedStudentName: string;
+    amount: number;
+    charges: number;
+    totalPaid: number;
+    currency: string;
+    paymentGateway: string;
+    paymentChannel: string | null;
+    paymentDate: string;
+    issuedAt: string;
+    paymentStatus: 'SUCCESSFUL';
+    issuedBy: string;
+    website: string;
+    supportPhone: string;
+  } | null;
 }
 
 export interface PaymentVerifyOutcome {

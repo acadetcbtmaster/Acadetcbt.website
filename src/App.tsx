@@ -119,6 +119,11 @@ const PaymentVerificationView = lazyWithRetry(() =>
 const PracticeExamsView = lazyWithRetry(() =>
   import('./components/cbt/PracticeExamsView').then((m) => ({ default: m.PracticeExamsView }))
 );
+const PublicReceiptVerifyView = lazyWithRetry(() =>
+  import('./components/public/PublicReceiptVerifyView').then((m) => ({
+    default: m.PublicReceiptVerifyView,
+  }))
+);
 const ResetPasswordScreen = lazyWithRetry(() =>
   import('./components/cbt/ResetPasswordScreen').then((m) => ({
     default: m.ResetPasswordScreen,
@@ -197,6 +202,7 @@ const APP_PRIVATE_PATHS = new Set([
   '/payments',
   '/notifications',
   '/materials',
+  '/receipt/verify',
   '/admin',
 ]);
 
@@ -1085,6 +1091,22 @@ export default function App() {
       );
     }
 
+    if (currentPath === '/receipt/verify') {
+      return (
+        <PublicShell
+          currentPath={currentPath}
+          user={user}
+          onNavigate={navigateTo}
+          onReturnToDashboard={() => {
+            setActiveTab('payment-history');
+            navigateTo('/');
+          }}
+        >
+          <PublicReceiptVerifyView onNavigate={navigateTo} />
+        </PublicShell>
+      );
+    }
+
     // Signed out view routing: '/' renders Public Website, '/login'|'/register'|'/forgot-password'|protected render AuthScreen
     if (!user) {
       if (currentPath === '/') {
@@ -1246,14 +1268,16 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'payment-history' && (
+                {(activeTab === 'payment-history' || activeTab === 'my-receipts') && (
                   <PaymentHistoryView
+                    initialSection={activeTab === 'my-receipts' ? 'receipts' : 'transactions'}
                     refreshTrigger={myCoursesRefreshKey}
                     onOpenVerifyReference={(ref) => {
                       setPendingVerifyRef(ref || null);
                       setActiveTab('payment-verification');
                     }}
                     onOpenCourseRegistration={() => setActiveTab('catalogue')}
+                    onNavigateVerifyUrl={navigateTo}
                   />
                 )}
 

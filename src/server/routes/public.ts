@@ -14,6 +14,7 @@ import {
   ObjectStorageNotConfiguredError,
 } from '../lib/objectStorage.js';
 import { getQuestionImageBinary } from '../lib/questionImages.js';
+import { verifyReceiptPublicly } from '../lib/paymentReceipts.js';
 import { handleApiError } from '../middleware/auth.js';
 
 const router = Router();
@@ -147,6 +148,32 @@ router.get('/assets/:slot', async (req, res) => {
     res.status(404).json({ error: 'Default branding asset not found.' });
   } catch (err) {
     handleApiError(res, err, 'serving public branding asset');
+  }
+});
+
+// Public official payment receipt verification (exposes masked student name only; zero email/phone/PII)
+router.get('/receipts/verify', async (req, res) => {
+  try {
+    const rawLookup =
+      (typeof req.query.r === 'string' && req.query.r) ||
+      (typeof req.query.receiptNumber === 'string' && req.query.receiptNumber) ||
+      (typeof req.query.ref === 'string' && req.query.ref) ||
+      '';
+    const rawToken =
+      (typeof req.query.t === 'string' && req.query.t) ||
+      (typeof req.query.token === 'string' && req.query.token) ||
+      '';
+
+    const result = await verifyReceiptPublicly({
+      receiptNumberOrRef: rawLookup,
+      token: rawToken || null,
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.json(result);
+  } catch (err) {
+    handleApiError(res, err, 'verifying payment receipt');
   }
 });
 

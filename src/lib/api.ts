@@ -51,6 +51,7 @@ import type {
   PaymentStatus,
   PaymentVerificationResult,
   PaymentVerifyOutcome,
+  PublicReceiptVerificationResponse,
   PublicSiteDataResponse,
   PublicationStatus,
   QuestionDifficulty,
@@ -214,6 +215,14 @@ export const api = {
 
   public: {
     getSiteData: () => request<PublicSiteDataResponse>('/api/public/site-data'),
+    verifyReceipt: (receiptNumberOrRef: string, token?: string | null) => {
+      const sp = new URLSearchParams();
+      if (receiptNumberOrRef.trim()) sp.set('r', receiptNumberOrRef.trim());
+      if (token && token.trim()) sp.set('t', token.trim());
+      return request<PublicReceiptVerificationResponse>(
+        `/api/public/receipts/verify?${sp.toString()}`
+      );
+    },
   },
 
   auth: {
@@ -361,6 +370,16 @@ export const api = {
 
     getReceipt: (paymentId: string) =>
       request<{ receipt: PaymentReceiptData }>(`/api/payments/${encodeURIComponent(paymentId)}/receipt`),
+
+    listReceipts: (search?: string) => {
+      const qs = search && search.trim() ? `?q=${encodeURIComponent(search.trim())}` : '';
+      return request<{ receipts: PaymentReceiptData[] }>(`/api/payments/receipts${qs}`);
+    },
+
+    getReceiptByNumber: (receiptNumber: string) =>
+      request<{ receipt: PaymentReceiptData }>(
+        `/api/payments/receipts/by-number/${encodeURIComponent(receiptNumber)}`
+      ),
 
     myPayments: () => request<{ payments: StudentPaymentRecord[] }>('/api/payments/my'),
   },

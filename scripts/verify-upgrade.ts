@@ -38,6 +38,13 @@ import {
   BackupRestoreValidationError,
   extractPaymentBackupPayload,
 } from '../src/server/lib/paymentBackupRestore.js';
+import {
+  OFFICIAL_RECEIPT_BRAND,
+  OFFICIAL_RECEIPT_SUPPORT_PHONE,
+  OFFICIAL_RECEIPT_WEBSITE,
+  buildReceiptVerificationUrl,
+  maskStudentName,
+} from '../src/server/lib/paymentReceipts.js';
 
 async function verifyUpgrade() {
   console.log('[Upgrade Verification] Checking standardized pricing & Paystack fee reconciliation...');
@@ -390,11 +397,17 @@ async function verifyUpgrade() {
   );
   assert.ok(
     receiptModalSrc.includes('OFFICIAL PAYMENT RECEIPT') &&
+      receiptModalSrc.includes('ACADET CBT MASTER') &&
+      receiptModalSrc.includes('Student Information') &&
+      receiptModalSrc.includes('Payment Details') &&
+      receiptModalSrc.includes('www.acadetcbt.website') &&
+      receiptModalSrc.includes('+234 705 315 7243') &&
       receiptModalSrc.includes('DOWNLOAD RECEIPT') &&
       receiptModalSrc.includes('PRINT RECEIPT') &&
+      receiptModalSrc.includes('jsPDF') &&
       !receiptModalSrc.includes('window.open') &&
       !receiptModalSrc.includes('window.alert'),
-    'PaymentReceiptModal must include receipt actions without window.open or window.alert'
+    'PaymentReceiptModal must include official ACADET CBT MASTER template, PDF export, and receipt actions without window.open or window.alert'
   );
   assert.ok(
     verifyViewSrc.includes('Verify Your Payment') &&
@@ -403,8 +416,65 @@ async function verifyUpgrade() {
     'PaymentVerificationView must include exact verification UI copy'
   );
   assert.ok(
-    historyViewSrc.includes('MY PAYMENT HISTORY'),
-    'PaymentHistoryView must include MY PAYMENT HISTORY heading'
+    historyViewSrc.includes('MY PAYMENT HISTORY') &&
+      historyViewSrc.includes('My Receipts'),
+    'PaymentHistoryView must include MY PAYMENT HISTORY heading and My Receipts tab'
+  );
+
+  console.log('[Upgrade Verification] Auditing Official Payment Receipt DB migration, QR privacy & verification page...');
+  const [migration0021Sql, receiptsSvcSrc, publicRoutesSrc, publicVerifyViewSrc] = await Promise.all([
+    fs.readFile(path.resolve(process.cwd(), 'migrations/0021_official_payment_receipts.sql'), 'utf-8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/server/lib/paymentReceipts.ts'), 'utf-8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/server/routes/public.ts'), 'utf-8'),
+    fs.readFile(path.resolve(process.cwd(), 'src/components/public/PublicReceiptVerifyView.tsx'), 'utf-8'),
+  ]);
+  for (const token of [
+    'payment_receipt_seq',
+    'payment_receipts',
+    'ON DELETE CASCADE',
+    'receipt_number',
+    'verification_token',
+    "payment_status = 'SUCCESSFUL'",
+  ]) {
+    assert.ok(migration0021Sql.includes(token), `Missing ${token} in migration 0021`);
+  }
+  assert.equal(OFFICIAL_RECEIPT_BRAND, 'ACADET CBT MASTER');
+  assert.equal(OFFICIAL_RECEIPT_WEBSITE, 'www.acadetcbt.website');
+  assert.equal(OFFICIAL_RECEIPT_SUPPORT_PHONE, '+234 705 315 7243');
+  assert.equal(maskStudentName('Ezejike Chinaza Faustina'), 'E*** C*** F***');
+  assert.equal(maskStudentName('  '), 'Acadet Student');
+  const qrVerifyUrl = buildReceiptVerificationUrl(
+    'ACB-2026-12120001',
+    'abcdef1234567890abcdef1234567890',
+    'https://acadetcbt.website'
+  );
+  assert.equal(
+    qrVerifyUrl,
+    'https://acadetcbt.website/receipt/verify?r=ACB-2026-12120001&t=abcdef1234567890abcdef1234567890'
+  );
+  assert.equal(qrVerifyUrl.includes('@'), false, 'QR verification URL must never contain student email');
+  assert.ok(
+    receiptsSvcSrc.includes("row.payment_status !== 'successful'") &&
+      receiptsSvcSrc.includes('pg_advisory_xact_lock') &&
+      receiptsSvcSrc.includes('timingSafeEqual'),
+    'paymentReceipts.ts must strictly reject non-successful payments and use advisory locks + timingSafeEqual'
+  );
+  assert.ok(
+    paymentsRouteSrc.includes("router.get('/receipts'") &&
+      paymentsRouteSrc.includes("router.get('/receipts/by-number/:receiptNumber'"),
+    'payments.ts must expose /receipts and /receipts/by-number/:receiptNumber'
+  );
+  assert.ok(
+    publicRoutesSrc.includes("router.get('/receipts/verify'"),
+    'public.ts must expose /receipts/verify'
+  );
+  assert.ok(
+    publicVerifyViewSrc.includes('Verify Official Payment Receipt') &&
+      !publicVerifyViewSrc.includes('window.open') &&
+      !publicVerifyViewSrc.includes('window.alert') &&
+      !publicVerifyViewSrc.includes('localStorage') &&
+      !publicVerifyViewSrc.includes('sessionStorage'),
+    'PublicReceiptVerifyView must follow security & zero-storage rules'
   );
   assert.ok(
     adminConsoleSrc.includes('PAYMENT VERIFICATION LOGS') &&
@@ -553,6 +623,7 @@ async function verifyUpgrade() {
     'src/components/cbt/AuthScreen.tsx',
     'src/components/cbt/ExamHall.tsx',
     'src/components/public/PublicShell.tsx',
+    'src/components/public/PublicReceiptVerifyView.tsx',
     'src/components/public/FounderView.tsx',
     'src/components/public/PublicPages.tsx',
   ];
@@ -699,6 +770,8 @@ async function verifyUpgrade() {
     assert.equal(sitemapXml.includes('/admin'), false, 'sitemap.xml must exclude /admin');
     assert.equal(sitemapXml.includes('/login'), false, 'sitemap.xml must exclude /login');
     assert.equal(sitemapXml.includes('/404'), false, 'sitemap.xml must exclude /404');
+    assert.equal(sitemapXml.includes('/receipt/verify'), false, 'sitemap.xml must exclude /receipt/verify');
+    assert.ok(robotsTxt.includes('Disallow: /receipt/verify'), 'robots.txt must disallow /receipt/verify');
 
     // Canonical base resolution enforces https://acadetcbt.website on custom & onrender domains
     const prevAppUrl = process.env.APP_URL;
@@ -833,6 +906,43 @@ async function verifyUpgrade() {
       `${baseUrl}/api/payments/11111111-1111-4111-8111-111111111111/receipt`
     );
     assert.ok(receiptRes.status === 401 || receiptRes.status === 503);
+
+    const listReceiptsRes = await fetch(`${baseUrl}/api/payments/receipts?q=ACB`);
+    assert.ok(listReceiptsRes.status === 401 || listReceiptsRes.status === 503);
+
+    const receiptByNoRes = await fetch(
+      `${baseUrl}/api/payments/receipts/by-number/ACB-2026-12120001`
+    );
+    assert.ok(receiptByNoRes.status === 401 || receiptByNoRes.status === 503);
+
+    const publicVerifyApiRes = await fetch(
+      `${baseUrl}/api/public/receipts/verify?r=ACB-NONEXISTENT-999`
+    );
+    assert.ok(
+      publicVerifyApiRes.status === 200 || publicVerifyApiRes.status === 503,
+      `Expected 200 or 503 on public receipt verify API, got ${publicVerifyApiRes.status}`
+    );
+    if (publicVerifyApiRes.status === 200) {
+      const verifyPayload = (await publicVerifyApiRes.json()) as {
+        valid: boolean;
+        status: string;
+        receipt: unknown;
+      };
+      assert.equal(verifyPayload.valid, false);
+      assert.equal(verifyPayload.status, 'not_found');
+      assert.equal(verifyPayload.receipt, null);
+    }
+
+    const publicVerifyPageRes = await fetch(
+      `${baseUrl}/receipt/verify?r=ACB-2026-12120001`,
+      { redirect: 'manual' }
+    );
+    assert.equal(publicVerifyPageRes.status, 200, '/receipt/verify must serve HTTP 200');
+    const publicVerifyHtml = await publicVerifyPageRes.text();
+    assert.ok(
+      publicVerifyHtml.includes('noindex, nofollow'),
+      '/receipt/verify must carry noindex, nofollow'
+    );
 
     const verifLogsRes = await fetch(`${baseUrl}/api/admin/verification-logs`);
     assert.ok(verifLogsRes.status === 401 || verifLogsRes.status === 503);

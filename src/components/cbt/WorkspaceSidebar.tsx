@@ -30,6 +30,7 @@ export type WorkspaceTab =
   | 'tutorial-groups'
   | 'payment-verification'
   | 'payment-history'
+  | 'my-receipts'
   | 'notifications'
   | 'results'
   | 'materials'
@@ -78,6 +79,7 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({
     { id: 'my-courses', label: 'My Registered Courses', icon: BookCheck },
     { id: 'payment-verification', label: 'Payment Verification', icon: ShieldCheck },
     { id: 'payment-history', label: 'My Payment History', icon: History },
+    { id: 'my-receipts', label: 'My Receipts', icon: Receipt },
     {
       id: 'notifications',
       label: 'Notifications',

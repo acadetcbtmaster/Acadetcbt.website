@@ -10,6 +10,11 @@ import {
   isStudyMaterialReference,
   verifyAndSettleMaterialReference,
 } from '../lib/materialPayments.js';
+import { resolveBaseUrl } from '../lib/branding.js';
+import {
+  getReceiptByNumberForUser,
+  listStudentReceipts,
+} from '../lib/paymentReceipts.js';
 import {
   buildPaymentReceiptById,
   PaymentValidationError,
@@ -575,6 +580,54 @@ router.post('/verify', requireAuth, async (req, res) => {
   }
 });
 
+router.get('/receipts', requireAuth, async (req, res) => {
+  try {
+    const searchParam =
+      typeof req.query.q === 'string'
+        ? req.query.q
+        : typeof req.query.search === 'string'
+          ? req.query.search
+          : '';
+    const receipts = await listStudentReceipts({
+      studentId: req.user!.id,
+      search: searchParam.trim() || null,
+      baseUrl: resolveBaseUrl(req),
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ receipts });
+  } catch (err) {
+    handleApiError(res, err, 'listing student receipts');
+  }
+});
+
+router.get('/receipts/by-number/:receiptNumber', requireAuth, async (req, res) => {
+  try {
+    const receiptNumber = req.params.receiptNumber?.trim() || '';
+    if (!receiptNumber) {
+      res.status(400).json({ error: 'Receipt number is required.' });
+      return;
+    }
+    const isAdmin = req.user!.role === 'admin' || req.user!.role === 'super_admin';
+    const receipt = await getReceiptByNumberForUser({
+      receiptNumber,
+      studentId: isAdmin ? null : req.user!.id,
+      baseUrl: resolveBaseUrl(req),
+    });
+    if (!receipt) {
+      res.status(404).json({ error: 'Official receipt not found.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ receipt });
+  } catch (err) {
+    if (err instanceof PaymentValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    handleApiError(res, err, 'fetching official receipt by number');
+  }
+});
+
 router.get('/:id/receipt', requireAuth, async (req, res) => {
   try {
     const paymentId = req.params.id?.trim();
@@ -584,7 +637,11 @@ router.get('/:id/receipt', requireAuth, async (req, res) => {
     }
 
     const isAdmin = req.user!.role === 'admin' || req.user!.role === 'super_admin';
-    const receipt = await buildPaymentReceiptById(paymentId, isAdmin ? null : req.user!.id);
+    const receipt = await buildPaymentReceiptById(
+      paymentId,
+      isAdmin ? null : req.user!.id,
+      resolveBaseUrl(req)
+    );
 
     if (!receipt) {
       res.status(404).json({
@@ -593,6 +650,7 @@ router.get('/:id/receipt', requireAuth, async (req, res) => {
       return;
     }
 
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ receipt });
   } catch (err) {
     if (err instanceof PaymentValidationError) {

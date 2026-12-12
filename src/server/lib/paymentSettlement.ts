@@ -26,6 +26,7 @@ import {
   STANDARD_CURRENCY,
   TOTAL_STUDENT_PAYABLE_NAIRA,
 } from './pricing.js';
+import { ensureReceiptForSuccessfulPayment } from './paymentReceipts.js';
 
 export type PaymentVerificationResult =
   | 'successful'
@@ -37,9 +38,15 @@ export type PaymentVerificationResult =
   | 'unauthorized_or_mismatch';
 
 export interface PaymentReceiptData {
+  receiptId?: string;
+  receiptNumber?: string;
+  transactionReference?: string;
+  verificationUrl?: string;
+  qrCodeDataUrl?: string;
   paymentId: string;
   studentName: string;
   studentEmail: string;
+  phoneNumber?: string | null;
   whatsappNumber: string | null;
   courseId: string;
   courseTitle: string;
@@ -47,7 +54,11 @@ export interface PaymentReceiptData {
   packageId?: string | null;
   packageName?: string | null;
   paymentScope?: 'course' | 'package';
+  description?: string;
   courseValue: number;
+  amount?: number;
+  charges?: number;
+  totalPaid?: number;
   amountPaid: number;
   currency: string;
   paymentReference: string;
@@ -55,9 +66,13 @@ export interface PaymentReceiptData {
   paymentChannel: string | null;
   gatewayTransactionId: string | null;
   paymentDate: string;
+  issuedAt?: string;
   paymentStatus: 'SUCCESSFUL';
   registrationStatus: 'ACTIVE';
   whatsappGroupLink: string | null;
+  issuedBy?: string;
+  website?: string;
+  supportPhone?: string;
 }
 
 export interface SettlementOutcome {
@@ -294,6 +309,7 @@ export async function settlePaystackTransaction(params: {
         await client.query('COMMIT');
         const hasPkgReg = existingPkgReg.rows.length > 0;
         const isShortfall = pRow.reconciliation_status === 'shortfall';
+        const existingReceipt = await buildPaymentReceiptById(pRow.id);
         return {
           verificationResult:
             hasPkgReg && !isShortfall ? 'already_registered' : 'awaiting_admin_review',
@@ -318,6 +334,7 @@ export async function settlePaystackTransaction(params: {
               }
             : null,
           course: mappedCourse,
+          receipt: existingReceipt,
         };
       }
 
@@ -339,6 +356,7 @@ export async function settlePaystackTransaction(params: {
 
       await client.query('COMMIT');
       const isShortfall = pRow.reconciliation_status === 'shortfall';
+      const existingReceipt = await buildPaymentReceiptById(pRow.id);
       return {
         verificationResult:
           existingReg.rows.length > 0 && !isShortfall ? 'already_registered' : 'awaiting_admin_review',
@@ -362,6 +380,7 @@ export async function settlePaystackTransaction(params: {
             }
           : null,
         course: mappedCourse,
+        receipt: existingReceipt,
       };
     }
 
@@ -777,31 +796,33 @@ export async function settlePaystackTransaction(params: {
       ipAddress,
     });
 
-    if (outcome.paymentStatus === 'successful' && outcome.unlocked && outcome.registration) {
-      try {
-        if (outcome.payment.paymentScope === 'package' && outcome.payment.packageId) {
-          await generatePackagePaymentSuccessNotification({
-            studentId: outcome.payment.studentId,
-            packageId: outcome.payment.packageId,
-            paymentId: outcome.payment.id,
-            paymentReference: outcome.payment.paymentReference,
-            totalAmountChargedNaira: Number(
-              outcome.payment.totalAmountCharged || outcome.payment.amount
-            ),
-          });
-        } else if (outcome.payment.courseId) {
-          await generatePaymentSuccessNotification({
-            studentId: outcome.payment.studentId,
-            courseId: outcome.payment.courseId,
-            paymentId: outcome.payment.id,
-            paymentReference: outcome.payment.paymentReference,
-            totalAmountChargedNaira: Number(
-              outcome.payment.totalAmountCharged || outcome.payment.amount
-            ),
-          });
+    if (outcome.paymentStatus === 'successful') {
+      if (outcome.unlocked && outcome.registration) {
+        try {
+          if (outcome.payment.paymentScope === 'package' && outcome.payment.packageId) {
+            await generatePackagePaymentSuccessNotification({
+              studentId: outcome.payment.studentId,
+              packageId: outcome.payment.packageId,
+              paymentId: outcome.payment.id,
+              paymentReference: outcome.payment.paymentReference,
+              totalAmountChargedNaira: Number(
+                outcome.payment.totalAmountCharged || outcome.payment.amount
+              ),
+            });
+          } else if (outcome.payment.courseId) {
+            await generatePaymentSuccessNotification({
+              studentId: outcome.payment.studentId,
+              courseId: outcome.payment.courseId,
+              paymentId: outcome.payment.id,
+              paymentReference: outcome.payment.paymentReference,
+              totalAmountChargedNaira: Number(
+                outcome.payment.totalAmountCharged || outcome.payment.amount
+              ),
+            });
+          }
+        } catch (notifErr) {
+          console.warn('[Notification] Failed creating payment success notification:', notifErr);
         }
-      } catch (notifErr) {
-        console.warn('[Notification] Failed creating payment success notification:', notifErr);
       }
 
       const receipt = await buildPaymentReceiptById(outcome.payment.id);
@@ -819,119 +840,13 @@ export async function settlePaystackTransaction(params: {
 
 export async function buildPaymentReceiptById(
   paymentId: string,
-  expectedStudentId?: string | null
+  expectedStudentId?: string | null,
+  baseUrl?: string | null
 ): Promise<PaymentReceiptData | null> {
-  const pool = getPool();
-  const res = await pool.query<{
-    payment_id: string;
-    student_id: string | null;
-    student_name: string;
-    student_email: string;
-    whatsapp_number: string | null;
-    payment_scope: 'course' | 'package';
-    course_id: string | null;
-    course_title: string | null;
-    course_code: string | null;
-    package_id: string | null;
-    package_name: string | null;
-    course_value: string;
-    total_amount_charged: string;
-    amount: string;
-    currency: string;
-    payment_reference: string;
-    gateway: string;
-    payment_channel: string | null;
-    gateway_transaction_id: string | null;
-    payment_status: string;
-    paid_at: Date | null;
-    created_at: Date;
-    registration_status: string | null;
-    package_reg_status: string | null;
-    whatsapp_group_link: string | null;
-    tutorial_group_link: string | null;
-  }>(
-    `SELECT
-       p.id AS payment_id,
-       p.student_id,
-       COALESCE(u.full_name, 'Acadet CBT Student') AS student_name,
-       COALESCE(u.email, '') AS student_email,
-       COALESCE(spr.whatsapp_number, cr.whatsapp_number, p.whatsapp_number, u.whatsapp_number) AS whatsapp_number,
-       COALESCE(p.payment_scope, 'course') AS payment_scope,
-       c.id AS course_id,
-       c.title AS course_title,
-       c.code AS course_code,
-       rp.id AS package_id,
-       rp.name AS package_name,
-       p.course_value::text AS course_value,
-       p.total_amount_charged::text AS total_amount_charged,
-       p.amount::text AS amount,
-       p.currency,
-       p.payment_reference,
-       p.gateway,
-       p.payment_channel,
-       p.gateway_transaction_id,
-       p.payment_status,
-       p.paid_at,
-       p.created_at,
-       cr.registration_status,
-       spr.status AS package_reg_status,
-       c.whatsapp_group_link,
-       rp.tutorial_group_link
-     FROM payments p
-     LEFT JOIN users u ON u.id = p.student_id
-     LEFT JOIN courses c ON c.id = p.course_id
-     LEFT JOIN registration_packages rp ON rp.id = p.package_id
-     LEFT JOIN course_registrations cr
-       ON cr.payment_id = p.id OR (p.course_id IS NOT NULL AND cr.student_id = p.student_id AND cr.course_id = p.course_id AND cr.registration_status = 'active')
-     LEFT JOIN student_package_registrations spr
-       ON spr.payment_id = p.id OR (p.package_id IS NOT NULL AND spr.student_id = p.student_id AND spr.package_id = p.package_id AND spr.status = 'active')
-     WHERE p.id = $1
-     ORDER BY (cr.registration_status = 'active') DESC NULLS LAST, (spr.status = 'active') DESC NULLS LAST
-     LIMIT 1`,
-    [paymentId]
-  );
-
-  const row = res.rows[0];
-  if (!row) return null;
-  if (expectedStudentId && row.student_id !== expectedStudentId) {
-    throw new PaymentValidationError('You are not authorized to access this payment receipt.', 403);
-  }
-  if (row.payment_status !== 'successful') {
-    return null;
-  }
-
-  const isPkg = row.payment_scope === 'package' || Boolean(row.package_id);
-  const isActive = isPkg ? row.package_reg_status === 'active' : row.registration_status === 'active';
-  return {
-    paymentId: row.payment_id,
-    studentName: row.student_name,
-    studentEmail: row.student_email,
-    whatsappNumber: row.whatsapp_number,
-    courseId: row.course_id || row.package_id || '',
-    courseTitle: isPkg ? row.package_name || 'Registration Package' : row.course_title || 'Course Registration',
-    courseCode: isPkg ? 'PACKAGE' : row.course_code || 'COURSE',
-    packageId: row.package_id,
-    packageName: row.package_name,
-    paymentScope: isPkg ? 'package' : 'course',
-    courseValue: Number(row.course_value || COURSE_VALUE_NAIRA),
-    amountPaid: Number(row.total_amount_charged || row.amount || TOTAL_STUDENT_PAYABLE_NAIRA),
-    currency: row.currency || STANDARD_CURRENCY,
-    paymentReference: row.payment_reference,
-    paymentGateway:
-      row.gateway === 'paystack'
-        ? 'Paystack'
-        : row.gateway === 'bank_transfer'
-          ? 'Direct Bank Transfer'
-          : row.gateway,
-    paymentChannel: row.payment_channel,
-    gatewayTransactionId: row.gateway_transaction_id,
-    paymentDate: (row.paid_at || row.created_at).toISOString(),
-    paymentStatus: 'SUCCESSFUL',
-    registrationStatus: 'ACTIVE',
-    whatsappGroupLink: isActive
-      ? normalizeWhatsappGroupLink(isPkg ? row.tutorial_group_link : row.whatsapp_group_link)
-      : null,
-  };
+  return ensureReceiptForSuccessfulPayment(paymentId, {
+    expectedStudentId: expectedStudentId ?? null,
+    baseUrl: baseUrl ?? null,
+  });
 }
 
 export async function recordPaymentVerificationLog(params: {
@@ -1110,9 +1025,8 @@ export async function verifyAndSettleStudentReference(params: {
       });
 
       const receipt =
-        outcome.unlocked && outcome.payment
-          ? await buildPaymentReceiptById(outcome.payment.id)
-          : null;
+        outcome.receipt ??
+        (outcome.payment ? await buildPaymentReceiptById(outcome.payment.id) : null);
       if (receipt && outcome.course && receipt.whatsappGroupLink) {
         outcome.course.whatsappGroupLink = receipt.whatsappGroupLink;
       }
