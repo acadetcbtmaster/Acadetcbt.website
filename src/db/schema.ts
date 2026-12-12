@@ -1802,5 +1802,28 @@ export const notificationRecipients = pgTable(
   ]
 );
 
+export const fcmSettings = pgTable(
+  'fcm_settings',
+  {
+    id: text('id').primaryKey().default('default'),
+    projectId: text('project_id'),
+    clientEmail: text('client_email'),
+    encryptedServiceAccountJson: text('encrypted_service_account_json'),
+    vapidKey: text('vapid_key'),
+    lastTestedAt: timestamp('last_tested_at', { withTimezone: true }),
+    lastTestStatus: text('last_test_status').notNull().default('unconfigured'),
+    lastTestMessage: text('last_test_message'),
+    updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'fcm_settings_test_status_check',
+      sql`${table.lastTestStatus} IN ('unconfigured', 'unknown', 'connected', 'failed')`
+    ),
+  ]
+);
+
 
 

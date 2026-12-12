@@ -5,7 +5,11 @@ import path from 'node:path';
 import { createApp } from '../server.js';
 import {
   classifyFcmError,
+  decryptFcmSecret,
+  encryptFcmSecret,
   getPublicPushConfig,
+  normalizeVapidKey,
+  parseAndValidateServiceAccountJson,
   sanitizeNotificationActionUrl,
 } from '../src/server/lib/fcm.js';
 import {
@@ -18,13 +22,38 @@ import {
 } from '../src/server/lib/pushNotifications.js';
 
 async function verifyPushNotificationSystem() {
-  console.log('[Push System Verification] 1. Testing FCM URL sanitization, public config isolation, and permanent error classification...');
+  console.log('[Push System Verification] 1. Testing FCM URL sanitization, vault encryption, key validators, and error classification...');
 
   // Security: Public config must NEVER expose server credentials or private keys
   const pubCfg = getPublicPushConfig();
   assert.equal('privateKey' in pubCfg, false);
   assert.equal('clientEmail' in pubCfg, false);
   assert.equal('serviceAccountJson' in pubCfg, false);
+
+  // Vault AES-256-GCM encryption/decryption roundtrip with synthetic test payload
+  const syntheticServiceAccount = JSON.stringify({
+    type: 'service_account',
+    project_id: 'test-proj-123',
+    client_email: 'firebase-adminsdk-test@test-proj-123.iam.gserviceaccount.com',
+    private_key: '-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQTESTDUMMYKEY\n-----END PRIVATE KEY-----\n',
+  });
+  const encryptedVaultPayload = encryptFcmSecret(syntheticServiceAccount);
+  assert.notEqual(encryptedVaultPayload, syntheticServiceAccount);
+  assert.equal(encryptedVaultPayload.split(':').length, 3);
+  const decryptedVaultPayload = decryptFcmSecret(encryptedVaultPayload);
+  assert.equal(decryptedVaultPayload, syntheticServiceAccount);
+
+  const parsedSa = parseAndValidateServiceAccountJson(syntheticServiceAccount);
+  assert.equal(parsedSa.projectId, 'test-proj-123');
+  assert.equal(parsedSa.clientEmail, 'firebase-adminsdk-test@test-proj-123.iam.gserviceaccount.com');
+  assert.ok(parsedSa.privateKey.includes('BEGIN PRIVATE KEY'));
+
+  assert.throws(() => parseAndValidateServiceAccountJson('{invalid json'), /Invalid Firebase Service Account JSON/);
+  assert.equal(
+    normalizeVapidKey('  FIREBASE_VAPID_KEY="BNcRd1234567890ABCDEFGHIJKLMNOPQRST"  '),
+    'BNcRd1234567890ABCDEFGHIJKLMNOPQRST'
+  );
+  assert.throws(() => normalizeVapidKey('too-short'), /Invalid Web Push VAPID public key/);
 
   // Security: Action URL validation rejects dangerous schemes
   assert.equal(sanitizeNotificationActionUrl('javascript:alert(1)'), null);
@@ -88,11 +117,17 @@ async function verifyPushNotificationSystem() {
     true
   );
 
-  console.log('[Push System Verification] 3. Auditing PostgreSQL migration 0022 & idempotency constraints...');
-  const migrationSql = await fs.readFile(
-    path.resolve(process.cwd(), 'migrations/0022_push_notifications_alarms_and_schedules.sql'),
-    'utf-8'
-  );
+  console.log('[Push System Verification] 3. Auditing PostgreSQL migrations 0022 & 0023...');
+  const [migrationSql, fcmSettingsMigrationSql] = await Promise.all([
+    fs.readFile(
+      path.resolve(process.cwd(), 'migrations/0022_push_notifications_alarms_and_schedules.sql'),
+      'utf-8'
+    ),
+    fs.readFile(
+      path.resolve(process.cwd(), 'migrations/0023_fcm_admin_settings.sql'),
+      'utf-8'
+    ),
+  ]);
   assert.ok(migrationSql.includes('CREATE TABLE IF NOT EXISTS push_subscriptions'));
   assert.ok(migrationSql.includes('push_subscriptions_token_unique_idx'));
   assert.ok(migrationSql.includes('CREATE TABLE IF NOT EXISTS notification_preferences'));
@@ -103,6 +138,11 @@ async function verifyPushNotificationSystem() {
   assert.ok(migrationSql.includes('notification_recipients_sched_user_unique_idx'));
   assert.ok(migrationSql.includes('notification_recipients_notif_user_unique_idx'));
   assert.ok(migrationSql.includes("'Africa/Lagos'"));
+
+  assert.ok(fcmSettingsMigrationSql.includes('CREATE TABLE IF NOT EXISTS fcm_settings'));
+  assert.ok(fcmSettingsMigrationSql.includes('encrypted_service_account_json'));
+  assert.ok(fcmSettingsMigrationSql.includes('vapid_key'));
+  assert.ok(fcmSettingsMigrationSql.includes('fcm_settings_test_status_check'));
 
   console.log('[Push System Verification] 4. Auditing backend reminder scheduling, worker locks, & reward hooks...');
   const [pushLibSrc, workerSrc, rewardSrc, adminRewardSrc, rewardSchedSrc] = await Promise.all([
@@ -251,6 +291,13 @@ async function verifyPushNotificationSystem() {
         },
       },
       { method: 'POST', path: '/api/admin/notifications-center/sync-challenges' },
+      { method: 'GET', path: '/api/admin/notifications-center/fcm-settings' },
+      {
+        method: 'PUT',
+        path: '/api/admin/notifications-center/fcm-settings',
+        body: { vapidKey: 'BNcRd1234567890ABCDEFGHIJKLMNOPQRST' },
+      },
+      { method: 'POST', path: '/api/admin/notifications-center/fcm-settings/test' },
     ];
 
     for (const ep of unauthEndpoints) {

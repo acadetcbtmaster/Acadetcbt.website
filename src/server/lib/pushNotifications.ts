@@ -6,8 +6,8 @@ import {
   type NotificationCategoryPreferences,
 } from '../../db/schema.js';
 import {
-  getPublicPushConfig,
-  isFcmConfigured,
+  getPublicPushConfigAsync,
+  isFcmConfiguredAsync,
   sanitizeNotificationActionUrl,
   sendFcmMulticast,
   type FcmSendTarget,
@@ -544,7 +544,7 @@ export async function dispatchPushForSingleNotification(params: {
     );
 
     return {
-      configured: isFcmConfigured(),
+      configured: await isFcmConfiguredAsync(),
       pushSent: 0,
       pushFailed: 0,
       tokenCount: 0,
@@ -571,7 +571,7 @@ export async function dispatchPushForSingleNotification(params: {
       [params.notificationId, params.userId]
     );
     return {
-      configured: isFcmConfigured(),
+      configured: await isFcmConfiguredAsync(),
       pushSent: 0,
       pushFailed: 0,
       tokenCount: 0,
@@ -659,7 +659,7 @@ export async function sendTestNotificationToStudent(userId: string): Promise<{
 }> {
   const pool = getPool();
   const prefs = await getStudentNotificationPreferences(userId);
-  const publicCfg = getPublicPushConfig();
+  const publicCfg = await getPublicPushConfigAsync();
 
   const title = 'Acadet CBT Push & Alarm Test';
   const message = `This is a live test notification for your Acadet CBT account (${formatScheduleDateTime(new Date(), prefs.timezone)} WAT). Push delivery and alarm alerts are verified from PostgreSQL.`;

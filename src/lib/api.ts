@@ -30,6 +30,9 @@ import type {
   DeletePackageRegistrationResult,
   DeleteStudentMigrationRecordsResult,
   DifficultyLevel,
+  DuplicateOverlapCourse,
+  EditStudentMigrationResponse,
+  FcmSettingsSummary,
   FounderProfileData,
   GradedExamQuestion,
   Gst111ActivationHistoryItem,
@@ -98,7 +101,6 @@ import type {
   StudyMaterialCourseSummary,
   StudyMaterialItem,
   SuperAdminStudentCredentialMatch,
-  EditStudentMigrationResponse,
   MergeMigrationPreviewResponse,
   MergeMigrationExecuteResponse,
   UserPreferences,
@@ -1427,6 +1429,27 @@ export const api = {
     notificationCenter: {
       getOverview: () =>
         request<AdminNotificationCenterOverview>('/api/admin/notifications-center/overview'),
+      getFcmSettings: () =>
+        request<{ settings: FcmSettingsSummary }>('/api/admin/notifications-center/fcm-settings'),
+      saveFcmSettings: (payload: {
+        vapidKey?: string;
+        serviceAccountJson?: string;
+        clearStoredKeys?: boolean;
+      }) =>
+        request<{ settings: FcmSettingsSummary; message: string }>(
+          '/api/admin/notifications-center/fcm-settings',
+          {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          }
+        ),
+      testFcmSettings: () =>
+        request<{ ok: boolean; message: string; settings: FcmSettingsSummary }>(
+          '/api/admin/notifications-center/fcm-settings/test',
+          {
+            method: 'POST',
+          }
+        ),
       sendOrSchedule: (payload: {
         title: string;
         message: string;

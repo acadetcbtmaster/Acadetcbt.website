@@ -10,16 +10,21 @@ import { api } from './api';
 import type { PushConfigSummary, RegisteredPushDeviceItem } from '../types/cbt';
 
 let cachedFirebaseApp: FirebaseApp | null = null;
+let cachedFirebaseProjectId: string | null = null;
 
 function getOrInitFirebaseApp(config: NonNullable<PushConfigSummary['firebaseConfig']>): FirebaseApp {
-  if (cachedFirebaseApp) return cachedFirebaseApp;
+  if (cachedFirebaseApp && cachedFirebaseProjectId === config.projectId) {
+    return cachedFirebaseApp;
+  }
   const existing = getApps().find((a) => a.name === 'acadet-push-client');
   if (existing) {
     cachedFirebaseApp = existing;
+    cachedFirebaseProjectId = config.projectId;
     return existing;
   }
   if (getApps().length > 0 && !getApp().name) {
     cachedFirebaseApp = getApp();
+    cachedFirebaseProjectId = config.projectId;
     return cachedFirebaseApp;
   }
   cachedFirebaseApp = initializeApp(
@@ -34,6 +39,7 @@ function getOrInitFirebaseApp(config: NonNullable<PushConfigSummary['firebaseCon
     },
     'acadet-push-client'
   );
+  cachedFirebaseProjectId = config.projectId;
   return cachedFirebaseApp;
 }
 
@@ -85,11 +91,11 @@ export async function ensurePushServiceWorkerRegistration(): Promise<ServiceWork
     return null;
   }
   const existing = await navigator.serviceWorker.getRegistration('/');
-  if (existing) {
-    return existing;
+  if (!existing) {
+    await navigator.serviceWorker.register('/sw.js', { scope: '/' });
   }
-  await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-  return navigator.serviceWorker.ready;
+  const readyReg = await navigator.serviceWorker.ready;
+  return readyReg || existing || null;
 }
 
 export interface RegisterBrowserPushResult {

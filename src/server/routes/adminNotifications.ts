@@ -2,7 +2,13 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getPool } from '../../db/index.js';
 import { writeAuditLog } from '../lib/audit.js';
-import { getPublicPushConfig, sanitizeNotificationActionUrl } from '../lib/fcm.js';
+import {
+  getFcmAdminSettingsSummary,
+  getPublicPushConfigAsync,
+  sanitizeNotificationActionUrl,
+  saveFcmAdminSettings,
+  testFcmAdminConnection,
+} from '../lib/fcm.js';
 import {
   createAndMaybeDispatchNotificationJob,
   DEFAULT_TIMEZONE,
@@ -25,62 +31,68 @@ function parseScheduleDateInput(raw: string): Date {
   return parseScheduleTimestampInput(raw);
 }
 
+const optionalUuidField = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+  z.string().uuid().optional().nullable()
+);
+
 router.get('/overview', async (_req, res) => {
   try {
     const pool = getPool();
-    const pushConfig = getPublicPushConfig();
-
-    const [deviceStatsRes, jobStatsRes, notifStatsRes, tutorialCountRes] = await Promise.all([
-      pool.query<{
-        activeDevices: number;
-        uniquePushUsers: number;
-        disabledDevices: number;
-      }>(
-        `SELECT
-           COUNT(*) FILTER (WHERE is_active = TRUE)::int AS "activeDevices",
-           COUNT(DISTINCT user_id) FILTER (WHERE is_active = TRUE)::int AS "uniquePushUsers",
-           COUNT(*) FILTER (WHERE is_active = FALSE)::int AS "disabledDevices"
-         FROM push_subscriptions`
-      ),
-      pool.query<{
-        totalJobs: number;
-        pendingJobs: number;
-        sentJobs: number;
-        partialJobs: number;
-        failedJobs: number;
-        cancelledJobs: number;
-        totalPushSent: number;
-        totalPushFailed: number;
-        totalInAppSent: number;
-      }>(
-        `SELECT
-           COUNT(*)::int AS "totalJobs",
-           COUNT(*) FILTER (WHERE status = 'pending')::int AS "pendingJobs",
-           COUNT(*) FILTER (WHERE status = 'sent')::int AS "sentJobs",
-           COUNT(*) FILTER (WHERE status = 'partial')::int AS "partialJobs",
-           COUNT(*) FILTER (WHERE status = 'failed')::int AS "failedJobs",
-           COUNT(*) FILTER (WHERE status = 'cancelled')::int AS "cancelledJobs",
-           COALESCE(SUM(push_sent_count), 0)::int AS "totalPushSent",
-           COALESCE(SUM(push_failed_count), 0)::int AS "totalPushFailed",
-           COALESCE(SUM(in_app_sent_count), 0)::int AS "totalInAppSent"
-         FROM scheduled_notifications`
-      ),
-      pool.query<{
-        totalNotifications: number;
-        readNotifications: number;
-      }>(
-        `SELECT
-           COUNT(*)::int AS "totalNotifications",
-           COUNT(nr.id)::int AS "readNotifications"
-         FROM notifications n
-         LEFT JOIN notification_reads nr
-           ON nr.notification_id = n.id AND nr.user_id = n.recipient_user_id`
-      ),
-      pool.query<{ scheduledTutorials: number }>(
-        `SELECT COUNT(*) FILTER (WHERE status = 'scheduled')::int AS "scheduledTutorials"
-         FROM tutorial_schedules`
-      ),
-    ]);
+    const [pushConfig, fcmSummary, deviceStatsRes, jobStatsRes, notifStatsRes, tutorialCountRes] =
+      await Promise.all([
+        getPublicPushConfigAsync(),
+        getFcmAdminSettingsSummary(),
+        pool.query<{
+          activeDevices: number;
+          uniquePushUsers: number;
+          disabledDevices: number;
+        }>(
+          `SELECT
+             COUNT(*) FILTER (WHERE is_active = TRUE)::int AS "activeDevices",
+             COUNT(DISTINCT user_id) FILTER (WHERE is_active = TRUE)::int AS "uniquePushUsers",
+             COUNT(*) FILTER (WHERE is_active = FALSE)::int AS "disabledDevices"
+           FROM push_subscriptions`
+        ),
+        pool.query<{
+          totalJobs: number;
+          pendingJobs: number;
+          sentJobs: number;
+          partialJobs: number;
+          failedJobs: number;
+          cancelledJobs: number;
+          totalPushSent: number;
+          totalPushFailed: number;
+          totalInAppSent: number;
+        }>(
+          `SELECT
+             COUNT(*)::int AS "totalJobs",
+             COUNT(*) FILTER (WHERE status = 'pending')::int AS "pendingJobs",
+             COUNT(*) FILTER (WHERE status = 'sent')::int AS "sentJobs",
+             COUNT(*) FILTER (WHERE status = 'partial')::int AS "partialJobs",
+             COUNT(*) FILTER (WHERE status = 'failed')::int AS "failedJobs",
+             COUNT(*) FILTER (WHERE status = 'cancelled')::int AS "cancelledJobs",
+             COALESCE(SUM(push_sent_count), 0)::int AS "totalPushSent",
+             COALESCE(SUM(push_failed_count), 0)::int AS "totalPushFailed",
+             COALESCE(SUM(in_app_sent_count), 0)::int AS "totalInAppSent"
+           FROM scheduled_notifications`
+        ),
+        pool.query<{
+          totalNotifications: number;
+          readNotifications: number;
+        }>(
+          `SELECT
+             COUNT(*)::int AS "totalNotifications",
+             COUNT(nr.id)::int AS "readNotifications"
+           FROM notifications n
+           LEFT JOIN notification_reads nr
+             ON nr.notification_id = n.id AND nr.user_id = n.recipient_user_id`
+        ),
+        pool.query<{ scheduledTutorials: number }>(
+          `SELECT COUNT(*) FILTER (WHERE status = 'scheduled')::int AS "scheduledTutorials"
+           FROM tutorial_schedules`
+        ),
+      ]);
 
     res.json({
       pushConfig: {
@@ -88,8 +100,9 @@ router.get('/overview', async (_req, res) => {
         vapidKeyConfigured: pushConfig.vapidKeyConfigured,
         pushReady: pushConfig.pushReady,
         missingEnvVars: pushConfig.missingEnvVars,
-        projectId: pushConfig.firebaseConfig?.projectId || null,
+        projectId: pushConfig.firebaseConfig?.projectId || fcmSummary.projectId || null,
       },
+      fcmSettings: fcmSummary,
       stats: {
         ...(deviceStatsRes.rows[0] || {
           activeDevices: 0,
@@ -119,6 +132,104 @@ router.get('/overview', async (_req, res) => {
   }
 });
 
+router.get('/fcm-settings', async (_req, res) => {
+  try {
+    const settings = await getFcmAdminSettingsSummary(true);
+    res.json({ settings });
+  } catch (err) {
+    handleApiError(res, err, 'loading Firebase push settings');
+  }
+});
+
+router.put('/fcm-settings', async (req, res) => {
+  try {
+    const schema = z.object({
+      vapidKey: z.string().max(1000).optional(),
+      serviceAccountJson: z.string().max(32000).optional(),
+      clearStoredKeys: z.boolean().optional(),
+    });
+    const parsed = schema.parse(req.body);
+
+    const hasVapid = Boolean(parsed.vapidKey && parsed.vapidKey.trim());
+    const hasSa = Boolean(parsed.serviceAccountJson && parsed.serviceAccountJson.trim());
+    if (!parsed.clearStoredKeys && !hasVapid && !hasSa) {
+      res.status(400).json({
+        error: 'Provide a Web Push VAPID key, upload/paste your Firebase Service Account JSON, or choose Clear Stored Keys.',
+      });
+      return;
+    }
+
+    const settings = await saveFcmAdminSettings({
+      vapidKey: parsed.vapidKey,
+      serviceAccountJson: parsed.serviceAccountJson,
+      clearStoredKeys: parsed.clearStoredKeys,
+      adminUserId: req.user!.id,
+    });
+
+    await writeAuditLog({
+      actorUserId: req.user!.id,
+      action: parsed.clearStoredKeys ? 'admin.fcm_settings.cleared' : 'admin.fcm_settings.updated',
+      entityType: 'fcm_settings',
+      entityId: 'default',
+      metadata: {
+        updatedVapidKey: hasVapid,
+        updatedServiceAccount: hasSa,
+        projectId: settings.projectId,
+        pushReady: settings.pushReady,
+      },
+      ipAddress: req.ip,
+    });
+
+    res.json({
+      settings,
+      message: parsed.clearStoredKeys
+        ? 'Database-stored Firebase push credentials were cleared.'
+        : settings.pushReady
+          ? 'Firebase push credentials saved and encrypted in PostgreSQL! Both the Web Service and Render Background Worker are now ready.'
+          : 'Credentials saved securely. Complete any remaining key below to activate full background browser push.',
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (/Invalid Web Push VAPID/i.test(err.message) ||
+        /Firebase Service Account/i.test(err.message) ||
+        /uploaded JSON/i.test(err.message))
+    ) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    handleApiError(res, err, 'saving Firebase push settings');
+  }
+});
+
+router.post('/fcm-settings/test', async (req, res) => {
+  try {
+    const result = await testFcmAdminConnection({
+      adminUserId: req.user!.id,
+    });
+
+    await writeAuditLog({
+      actorUserId: req.user!.id,
+      action: 'admin.fcm_settings.tested',
+      entityType: 'fcm_settings',
+      entityId: 'default',
+      metadata: {
+        ok: result.ok,
+        projectId: result.summary.projectId,
+      },
+      ipAddress: req.ip,
+    });
+
+    res.json({
+      ok: result.ok,
+      message: result.message,
+      settings: result.summary,
+    });
+  } catch (err) {
+    handleApiError(res, err, 'testing Firebase push connection');
+  }
+});
+
 router.post('/send', async (req, res) => {
   try {
     const schema = z.object({
@@ -135,7 +246,7 @@ router.post('/send', async (req, res) => {
       priority: z.enum(['normal', 'high', 'urgent']).default('normal'),
       alarmEnabled: z.boolean().default(false),
       targetScope: z.enum(['all_students', 'selected_students', 'course_registered']),
-      targetCourseId: z.string().uuid().optional().nullable(),
+      targetCourseId: optionalUuidField,
       targetUserIds: z.array(z.string().uuid()).max(500).optional(),
       scheduledFor: z.string().optional().nullable(),
       timezone: z.string().trim().optional(),
@@ -444,7 +555,7 @@ router.post('/tutorials', async (req, res) => {
     const schema = z.object({
       title: z.string().trim().min(2, 'Tutorial title is required').max(180),
       description: z.string().trim().max(1500).default(''),
-      courseId: z.string().uuid().optional().nullable(),
+      courseId: optionalUuidField,
       meetingLink: z.string().trim().max(500).optional().nullable(),
       venue: z.string().trim().max(240).optional().nullable(),
       startsAt: z.string().min(4, 'Start date and time is required'),
@@ -522,7 +633,7 @@ router.put('/tutorials/:id', async (req, res) => {
     const schema = z.object({
       title: z.string().trim().min(2).max(180).optional(),
       description: z.string().trim().max(1500).optional(),
-      courseId: z.string().uuid().optional().nullable(),
+      courseId: optionalUuidField,
       meetingLink: z.string().trim().max(500).optional().nullable(),
       venue: z.string().trim().max(240).optional().nullable(),
       startsAt: z.string().optional(),

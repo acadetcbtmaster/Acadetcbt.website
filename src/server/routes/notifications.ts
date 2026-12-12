@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getPool } from '../../db/index.js';
-import { getPublicPushConfig } from '../lib/fcm.js';
+import { getPublicPushConfigAsync } from '../lib/fcm.js';
 import {
   dismissAlarmForUser,
   getPendingAlarmsForUser,
@@ -19,15 +19,19 @@ const router = Router();
 
 router.use(requireAuth);
 
-router.get('/push-config', (_req, res) => {
-  const cfg = getPublicPushConfig();
-  res.json({
-    fcmServerConfigured: cfg.fcmServerConfigured,
-    vapidKeyConfigured: cfg.vapidKeyConfigured,
-    pushReady: cfg.pushReady,
-    vapidKey: cfg.vapidKey,
-    firebaseConfig: cfg.firebaseConfig,
-  });
+router.get('/push-config', async (_req, res) => {
+  try {
+    const cfg = await getPublicPushConfigAsync();
+    res.json({
+      fcmServerConfigured: cfg.fcmServerConfigured,
+      vapidKeyConfigured: cfg.vapidKeyConfigured,
+      pushReady: cfg.pushReady,
+      vapidKey: cfg.vapidKey,
+      firebaseConfig: cfg.firebaseConfig,
+    });
+  } catch (err) {
+    handleApiError(res, err, 'loading web push configuration');
+  }
 });
 
 router.get('/preferences', async (req, res) => {

@@ -1,30 +1,36 @@
 import {
   AlertCircle,
-  AlertTriangle,
   Bell,
   BellRing,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Edit3,
+  ExternalLink,
+  FileUp,
+  KeyRound,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Trophy,
   Users,
   XCircle,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import type {
   AdminCourseItem,
   AdminNotificationCenterOverview,
   AdminScheduledNotificationJob,
   AdminTutorialScheduleItem,
+  FcmSettingsSummary,
   NotificationCategoryKey,
   NotificationPriority,
   SafeUser,
@@ -106,6 +112,23 @@ export const AdminNotificationManager: React.FC<AdminNotificationManagerProps> =
   const [confirmDeleteTutId, setConfirmDeleteTutId] = useState<string | null>(null);
   const [syncingChallenges, setSyncingChallenges] = useState(false);
 
+  // Easy Firebase Push Key Setup state
+  const [fcmSettings, setFcmSettings] = useState<FcmSettingsSummary | null>(null);
+  const [showKeySetup, setShowKeySetup] = useState(false);
+  const [vapidKeyInput, setVapidKeyInput] = useState('');
+  const [serviceAccountJsonInput, setServiceAccountJsonInput] = useState('');
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadedProjectId, setUploadedProjectId] = useState<string | null>(null);
+  const [showRawJsonPaste, setShowRawJsonPaste] = useState(false);
+  const [savingFcmKeys, setSavingFcmKeys] = useState(false);
+  const [testingFcmKeys, setTestingFcmKeys] = useState(false);
+  const [confirmClearFcmKeys, setConfirmClearFcmKeys] = useState(false);
+  const [keySetupFeedback, setKeySetupFeedback] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const studentUsers = useMemo(
     () => users.filter((u) => u.role === 'student' && u.accountStatus === 'active'),
     [users]
@@ -134,6 +157,9 @@ export const AdminNotificationManager: React.FC<AdminNotificationManagerProps> =
         api.admin.notificationCenter.listTutorials(),
       ]);
       setOverview(ovRes);
+      if (ovRes.fcmSettings) {
+        setFcmSettings(ovRes.fcmSettings);
+      }
       setJobs(jobsRes.jobs);
       setTutorials(tutRes.tutorials);
     } catch (err) {
@@ -149,6 +175,163 @@ export const AdminNotificationManager: React.FC<AdminNotificationManagerProps> =
   useEffect(() => {
     void loadCenterData();
   }, [loadCenterData]);
+
+  const handleJsonFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setKeySetupFeedback(null);
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const projId =
+        typeof parsed.project_id === 'string'
+          ? parsed.project_id.trim()
+          : typeof parsed.projectId === 'string'
+            ? parsed.projectId.trim()
+            : '';
+      const clientEmail =
+        typeof parsed.client_email === 'string'
+          ? parsed.client_email.trim()
+          : typeof parsed.clientEmail === 'string'
+            ? parsed.clientEmail.trim()
+            : '';
+      const privateKey =
+        typeof parsed.private_key === 'string'
+          ? parsed.private_key
+          : typeof parsed.privateKey === 'string'
+            ? parsed.privateKey
+            : '';
+
+      if (!projId || !clientEmail || !privateKey) {
+        setKeySetupFeedback({
+          type: 'error',
+          text: 'That JSON file does not look like a Firebase Service Account key (missing project_id, client_email, or private_key). Make sure you downloaded it from Project Settings -> Service accounts -> Generate new private key.',
+        });
+        return;
+      }
+
+      setServiceAccountJsonInput(text);
+      setUploadedFileName(file.name);
+      setUploadedProjectId(projId);
+
+      const expectedProj =
+        fcmSettings?.expectedProjectId || overview?.pushConfig.projectId || null;
+      if (expectedProj && projId !== expectedProj) {
+        setKeySetupFeedback({
+          type: 'info',
+          text: `Loaded ${file.name} (Project: ${projId}). Note: your app web config uses project "${expectedProj}" — make sure both keys come from the same Firebase project.`,
+        });
+      } else {
+        setKeySetupFeedback({
+          type: 'success',
+          text: `Loaded ${file.name} (Project: ${projId}). Click "Save & Activate Push" below to store it securely.`,
+        });
+      }
+    } catch {
+      setKeySetupFeedback({
+        type: 'error',
+        text: 'Could not read that file as valid JSON. Choose the .json key file downloaded from Firebase Console.',
+      });
+    }
+  };
+
+  const handleSaveFcmKeys = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKeySetupFeedback(null);
+
+    const hasVapid = vapidKeyInput.trim().length > 0;
+    const hasSa = serviceAccountJsonInput.trim().length > 0;
+    if (!hasVapid && !hasSa) {
+      setKeySetupFeedback({
+        type: 'error',
+        text: 'Paste your Web Push VAPID key or choose your Firebase Service Account .json file first.',
+      });
+      return;
+    }
+
+    setSavingFcmKeys(true);
+    try {
+      const saveRes = await api.admin.notificationCenter.saveFcmSettings({
+        vapidKey: hasVapid ? vapidKeyInput.trim() : undefined,
+        serviceAccountJson: hasSa ? serviceAccountJsonInput.trim() : undefined,
+      });
+      setFcmSettings(saveRes.settings);
+      setVapidKeyInput('');
+      setServiceAccountJsonInput('');
+      setUploadedFileName(null);
+      setUploadedProjectId(null);
+
+      // Automatically verify live Firebase Admin connection if server credentials exist
+      if (saveRes.settings.fcmServerConfigured) {
+        const testRes = await api.admin.notificationCenter.testFcmSettings();
+        setFcmSettings(testRes.settings);
+        setKeySetupFeedback({
+          type: testRes.ok ? 'success' : 'info',
+          text: testRes.message,
+        });
+      } else {
+        setKeySetupFeedback({
+          type: 'success',
+          text: saveRes.message,
+        });
+      }
+      await loadCenterData();
+    } catch (err) {
+      setKeySetupFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to save Firebase push keys.',
+      });
+    } finally {
+      setSavingFcmKeys(false);
+    }
+  };
+
+  const handleTestFcmConnection = async () => {
+    setTestingFcmKeys(true);
+    setKeySetupFeedback(null);
+    try {
+      const res = await api.admin.notificationCenter.testFcmSettings();
+      setFcmSettings(res.settings);
+      setKeySetupFeedback({
+        type: res.ok ? 'success' : 'error',
+        text: res.message,
+      });
+      await loadCenterData();
+    } catch (err) {
+      setKeySetupFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to test Firebase connection.',
+      });
+    } finally {
+      setTestingFcmKeys(false);
+    }
+  };
+
+  const handleClearFcmKeys = async () => {
+    setSavingFcmKeys(true);
+    setKeySetupFeedback(null);
+    try {
+      const res = await api.admin.notificationCenter.saveFcmSettings({
+        clearStoredKeys: true,
+      });
+      setFcmSettings(res.settings);
+      setConfirmClearFcmKeys(false);
+      setKeySetupFeedback({
+        type: 'info',
+        text: res.message,
+      });
+      await loadCenterData();
+    } catch (err) {
+      setKeySetupFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to clear stored keys.',
+      });
+    } finally {
+      setSavingFcmKeys(false);
+    }
+  };
 
   const toggleStudentSelection = (id: string) => {
     setSelectedUserIds((prev) =>
@@ -355,14 +538,14 @@ export const AdminNotificationManager: React.FC<AdminNotificationManagerProps> =
     <div className="space-y-4">
       {/* Firebase Push & Delivery KPI Strip */}
       <div className="rounded-2xl border border-[#dce6f5] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs">
-        <div className="bg-[#0b337a] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
-            <BellRing className="w-5 h-5" />
-            <div>
+        <div className="bg-[#0b337a] text-white px-4 py-3.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+            <BellRing className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-extrabold leading-tight">
                 Push Notification, Reminder &amp; Alarm Control Center
               </h3>
-              <p className="text-xs text-blue-100">
+              <p className="text-xs text-blue-100 mt-0.5 leading-snug">
                 Firebase Cloud Messaging, automatic 10-min / 5-min / start-time tutorial &amp; CBT Challenge reminders, and broadcast scheduling (Africa/Lagos WAT).
               </p>
             </div>
@@ -372,7 +555,7 @@ export const AdminNotificationManager: React.FC<AdminNotificationManagerProps> =
             type="button"
             disabled={loading}
             onClick={() => void loadCenterData()}
-            className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh Stats</span>
@@ -380,23 +563,293 @@ export const AdminNotificationManager: React.FC<AdminNotificationManagerProps> =
         </div>
 
         <div className="p-4 space-y-3">
-          {overview && !overview.pushConfig.pushReady && (
-            <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 flex items-start gap-2.5 text-xs text-amber-950 dark:text-amber-200">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <div className="font-extrabold">
-                  Firebase Cloud Messaging environment variables require setup on Render
+          {/* Easy Firebase Push Keys Status & Setup Card */}
+          {overview && (() => {
+            const firebaseProjectId =
+              fcmSettings?.expectedProjectId ||
+              fcmSettings?.projectId ||
+              overview.pushConfig.projectId ||
+              'cbt-master-b1d65';
+            const pushReady = fcmSettings?.pushReady ?? overview.pushConfig.pushReady;
+            const isVerified = fcmSettings?.connectionStatus === 'connected';
+            const hasDbKeys =
+              fcmSettings?.serviceAccountSource === 'database' ||
+              fcmSettings?.vapidSource === 'database';
+
+            return (
+              <div
+                className={`rounded-xl border p-3.5 space-y-3 ${
+                  pushReady && isVerified
+                    ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/25'
+                    : 'border-[#cfe0fa] dark:border-slate-700 bg-[#eff5ff]/80 dark:bg-slate-800/50'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    {pushReady && isVerified ? (
+                      <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <KeyRound className="w-5 h-5 text-[#0a58ed] dark:text-blue-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="min-w-0 text-xs">
+                      <div className="font-extrabold text-slate-900 dark:text-white text-xs sm:text-sm">
+                        {pushReady && isVerified
+                          ? `Background Web Push Active (Project: ${firebaseProjectId})`
+                          : pushReady
+                            ? 'Firebase Push Keys Loaded — Tap Test Connection'
+                            : 'Optional: Enable Background Browser Push (2-Minute Setup)'}
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                        {pushReady
+                          ? fcmSettings?.lastTestMessage ||
+                            'Both your Website and Background Worker automatically share these credentials for closed-tab push delivery.'
+                          : 'In-app notifications, scheduled reminders, and active-session alarms already work right now in PostgreSQL. To also push alerts when students close their browser, paste your 2 Firebase keys once below — no Render dashboard editing required.'}
+                      </p>
+                      {(fcmSettings?.maskedVapidKey || fcmSettings?.maskedClientEmail) && (
+                        <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>
+                            VAPID Key:{' '}
+                            <strong className="font-mono">
+                              {fcmSettings.maskedVapidKey || 'Not set'}
+                            </strong>
+                          </span>
+                          <span>
+                            Service Account:{' '}
+                            <strong className="font-mono">
+                              {fcmSettings.maskedClientEmail || 'Not set'}
+                            </strong>
+                          </span>
+                          <span>
+                            Source:{' '}
+                            <strong className="capitalize">
+                              {fcmSettings.serviceAccountSource === 'database'
+                                ? 'Saved in App DB'
+                                : fcmSettings.serviceAccountSource === 'environment'
+                                  ? 'Render Env'
+                                  : 'Pending'}
+                            </strong>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {pushReady && (
+                      <button
+                        type="button"
+                        disabled={testingFcmKeys}
+                        onClick={() => void handleTestFcmConnection()}
+                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 text-[#0b337a] dark:text-blue-300 text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${testingFcmKeys ? 'animate-spin' : ''}`} />
+                        <span>{testingFcmKeys ? 'Testing...' : 'Test Connection'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowKeySetup((v) => !v)}
+                      className="px-3 py-1.5 rounded-lg bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>
+                        {showKeySetup
+                          ? 'Hide Key Setup'
+                          : pushReady
+                            ? 'Manage Keys'
+                            : 'Setup Firebase Keys'}
+                      </span>
+                      {showKeySetup ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
                 </div>
-                <p className="mt-0.5">
-                  In-app notifications, scheduled reminders, and active-session alarms work immediately in PostgreSQL. To enable background browser push delivery, configure{' '}
-                  <span className="font-mono font-bold">
-                    {overview.pushConfig.missingEnvVars.join(', ') || 'FIREBASE_VAPID_KEY'}
-                  </span>{' '}
-                  on your Render Web Service and Background Worker.
-                </p>
+
+                {keySetupFeedback && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold flex items-start gap-2 ${
+                      keySetupFeedback.type === 'success'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                        : keySetupFeedback.type === 'error'
+                          ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200'
+                          : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200'
+                    }`}
+                  >
+                    {keySetupFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{keySetupFeedback.text}</span>
+                  </div>
+                )}
+
+                {showKeySetup && (
+                  <form
+                    onSubmit={(e) => void handleSaveFcmKeys(e)}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 space-y-3.5"
+                  >
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {/* Step 1: VAPID Public Key */}
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-[#0b337a] dark:text-blue-300">
+                            Step 1: Web Push Certificate (VAPID Key)
+                          </span>
+                          <a
+                            href={`https://console.firebase.google.com/project/${encodeURIComponent(firebaseProjectId)}/settings/cloudmessaging`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0a58ed] hover:underline"
+                          >
+                            <span>Open Cloud Messaging</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          Tap <strong>Open Cloud Messaging</strong> &rarr; scroll to{' '}
+                          <strong>Web Push certificates</strong> &rarr; tap{' '}
+                          <strong>Generate key pair</strong> &rarr; copy the long Key pair text and paste it below.
+                        </p>
+                        <input
+                          type="text"
+                          value={vapidKeyInput}
+                          onChange={(e) => setVapidKeyInput(e.target.value)}
+                          placeholder={
+                            fcmSettings?.vapidKeyConfigured
+                              ? `Already configured (${fcmSettings.maskedVapidKey}) — paste to replace`
+                              : 'Paste Web Push VAPID public key (e.g. BK8x...)'
+                          }
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono"
+                        />
+                      </div>
+
+                      {/* Step 2: Service Account JSON Upload */}
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-[#0b337a] dark:text-blue-300">
+                            Step 2: Firebase Admin Key (.json File)
+                          </span>
+                          <a
+                            href={`https://console.firebase.google.com/project/${encodeURIComponent(firebaseProjectId)}/settings/serviceaccounts/adminsdk`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#0a58ed] hover:underline"
+                          >
+                            <span>Open Service Accounts</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          Tap <strong>Open Service Accounts</strong> &rarr; tap{' '}
+                          <strong>Generate new private key</strong> to download a{' '}
+                          <code>.json</code> file &rarr; select that file below (encrypted on server).
+                        </p>
+
+                        <input
+                          ref={jsonFileInputRef}
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={(e) => void handleJsonFilePicked(e)}
+                          className="hidden"
+                        />
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => jsonFileInputRef.current?.click()}
+                            className="px-3 py-2 rounded-lg border border-[#0a58ed] bg-[#eff5ff] hover:bg-blue-100 dark:bg-blue-950/30 text-[#0b337a] dark:text-blue-200 text-xs font-extrabold inline-flex items-center gap-1.5"
+                          >
+                            <FileUp className="w-3.5 h-3.5" />
+                            <span>
+                              {uploadedFileName
+                                ? `Selected: ${uploadedFileName}`
+                                : fcmSettings?.fcmServerConfigured
+                                  ? 'Upload New .json File'
+                                  : 'Choose Firebase .json File'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setShowRawJsonPaste((v) => !v)}
+                            className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:text-slate-400 underline"
+                          >
+                            {showRawJsonPaste ? 'Hide JSON Paste Box' : 'Or paste JSON text'}
+                          </button>
+                        </div>
+
+                        {uploadedProjectId && (
+                          <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                            Ready to upload for Firebase project: {uploadedProjectId}
+                          </div>
+                        )}
+
+                        {showRawJsonPaste && (
+                          <textarea
+                            rows={3}
+                            value={serviceAccountJsonInput}
+                            onChange={(e) => setServiceAccountJsonInput(e.target.value)}
+                            placeholder='{"type":"service_account","project_id":"...","private_key":"...","client_email":"..."}'
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-[11px] font-mono"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Keys are encrypted with AES-256-GCM in PostgreSQL and never exposed to students.
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {hasDbKeys &&
+                          (confirmClearFcmKeys ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={savingFcmKeys}
+                                onClick={() => void handleClearFcmKeys()}
+                                className="px-3 py-2 rounded-lg bg-red-600 text-white text-xs font-extrabold"
+                              >
+                                Confirm Clear DB Keys
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmClearFcmKeys(false)}
+                                className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-bold"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearFcmKeys(true)}
+                              className="px-3 py-2 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold"
+                            >
+                              Clear Stored Keys
+                            </button>
+                          ))}
+
+                        <button
+                          type="submit"
+                          disabled={savingFcmKeys}
+                          className="px-4 py-2 rounded-lg bg-[#0a58ed] hover:bg-[#0044b8] text-white text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>{savingFcmKeys ? 'Encrypting & Saving...' : 'Save & Activate Push'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#eff5ff]/60 dark:bg-slate-800/50 p-3">
@@ -935,7 +1388,7 @@ export const AdminNotificationManager: React.FC<AdminNotificationManagerProps> =
                       Tutorial Link (https://...)
                     </label>
                     <input
-                      type="url"
+                      type="text"
                       value={tutMeetingLink}
                       onChange={(e) => setTutMeetingLink(e.target.value)}
                       placeholder="https://..."

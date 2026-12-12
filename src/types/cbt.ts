@@ -2120,6 +2120,24 @@ export interface PendingAlarmItem {
   createdAt: string;
 }
 
+export interface FcmSettingsSummary {
+  fcmServerConfigured: boolean;
+  vapidKeyConfigured: boolean;
+  pushReady: boolean;
+  serviceAccountSource: 'database' | 'environment' | 'none';
+  vapidSource: 'database' | 'environment' | 'none';
+  projectId: string | null;
+  expectedProjectId: string | null;
+  projectIdMismatch: boolean;
+  maskedClientEmail: string | null;
+  maskedVapidKey: string | null;
+  connectionStatus: 'connected' | 'failed' | 'unconfigured' | 'unknown';
+  lastTestedAt: string | null;
+  lastTestMessage: string | null;
+  updatedAt: string | null;
+  missingItems: string[];
+}
+
 export interface AdminNotificationCenterOverview {
   pushConfig: {
     fcmServerConfigured: boolean;
@@ -2128,6 +2146,7 @@ export interface AdminNotificationCenterOverview {
     missingEnvVars: string[];
     projectId: string | null;
   };
+  fcmSettings?: FcmSettingsSummary;
   stats: {
     activeDevices: number;
     uniquePushUsers: number;
